@@ -1,0 +1,205 @@
+@import "tailwindcss";
+
+@theme {
+  --color-cream: #f6ece0;
+  --color-cream-soft: #f7efe4;
+  --color-cream-warm: #f8ede2;
+  --color-terracotta: #7a4526;
+  --color-terracotta-mid: #8a4f2c;
+  --color-terracotta-lit: #a6663b;
+  --color-ink: #3a2618;
+  --color-ink-muted: #6e523d;
+  --color-red-pin: #b02a20;
+  --color-red-string: #c9302c;
+  --color-leather: #2c1d14;
+  --color-leather-lit: #55392a;
+  --color-leather-edge: #3e2a1d;
+  --color-gold: #c9a46a;
+  --color-paper: #f3e8d5;
+  --color-paper-soft: #efe4d4;
+  --color-paper-deep: #e6d5bc;
+  --color-rule: #d5c1a4;
+  --color-sage: #2e6b4e;
+  --color-cobalt: #2f5597;
+  --color-violet-case: #4f46b5;
+
+  --font-display: "Source Serif 4", Georgia, serif;
+  --font-sans: "Open Sans", system-ui, -apple-system, sans-serif;
+  --font-hand: "Caveat", cursive;
+}
+
+@layer base {
+  html,
+  body {
+    margin: 0;
+    padding: 0;
+    background-color: #63351d;
+    color: #f6ece0;
+    font-family: "Open Sans", system-ui, -apple-system, sans-serif;
+    overflow-x: hidden;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  button,
+  input,
+  select,
+  textarea {
+    font-family: inherit;
+  }
+}
+
+.font-display {
+  font-family: "Source Serif 4", Georgia, serif;
+}
+
+.font-hand {
+  font-family: "Caveat", cursive;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Warm room ambient fallback gradient */
+.casebook-room-bg {
+  background:
+    radial-gradient(ellipse 75% 70% at 32% 45%, rgba(166, 102, 59, 0.55) 0%, rgba(122, 69, 38, 0.85) 55%, rgba(44, 24, 14, 0.98) 100%),
+    linear-gradient(135deg, #8a4f2c 0%, #6d3a1f 52%, #3a1e11 100%);
+}
+
+/* Subtle paper grain overlay */
+.paper-surface {
+  background-color: #f3e8d5;
+  background-image:
+    radial-gradient(rgba(90, 56, 32, 0.04) 1px, transparent 0),
+    linear-gradient(180deg, rgba(255, 252, 245, 0.65) 0%, rgba(235, 218, 192, 0.4) 100%);
+  background-size: 20px 20px, 100% 100%;
+}
+
+/* Ruled notebook lines */
+.paper-ruled {
+  background-color: #f3e8d5;
+  background-image:
+    linear-gradient(90deg, transparent 36px, rgba(176, 42, 32, 0.16) 36px, rgba(176, 42, 32, 0.16) 37px, transparent 37px),
+    repeating-linear-gradient(180deg, transparent 0, transparent 27px, rgba(110, 82, 61, 0.14) 27px, rgba(110, 82, 61, 0.14) 28px);
+}
+
+/* Leather book cover texture */
+.leather-surface {
+  background:
+    radial-gradient(circle at 22% 18%, rgba(120, 82, 56, 0.45), transparent 55%),
+    linear-gradient(145deg, #55392a 0%, #2c1d14 55%, #3e2a1d 100%);
+}
+
+/* Gentle swaying animation for torn note */
+@keyframes note-sway {
+  0%,
+  100% {
+    transform: rotate(-4deg) translateZ(26px);
+  }
+  50% {
+    transform: rotate(-2.4deg) translateZ(26px);
+  }
+}
+
+.animate-note-sway {
+  animation: note-sway 5.5s ease-in-out infinite;
+}
+
+/* Smooth panel rise-in */
+@keyframes rise-in {
+  from {
+    opacity: 0;
+    transform: translateY(14px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.animate-rise-in {
+  animation: rise-in 0.36s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+/* Rubber stamp impression */
+@keyframes stamp-in {
+  0% {
+    opacity: 0;
+    transform: scale(1.7) rotate(-18deg);
+  }
+  65% {
+    opacity: 0.95;
+    transform: scale(0.96) rotate(-11deg);
+  }
+  100% {
+    opacity: 0.92;
+    transform: scale(1) rotate(-12deg);
+  }
+}
+
+.animate-stamp-in {
+  animation: stamp-in 0.45s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+/* Casebook slider styling */
+input[type="range"].casebook-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 10px;
+  border-radius: 9999px;
+  outline: none;
+}
+
+input[type="range"].casebook-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 24px;
+  height: 24px;
+  border-radius: 9999px;
+  background: #4f46b5;
+  border: 3px solid #f7efe4;
+  box-shadow: 0 3px 10px rgba(44, 29, 20, 0.35);
+  cursor: pointer;
+  transition: transform 0.15s ease;
+}
+
+input[type="range"].casebook-slider::-webkit-slider-thumb:hover {
+  transform: scale(1.1);
+}
+
+input[type="range"].casebook-slider::-moz-range-thumb {
+  width: 24px;
+  height: 24px;
+  border-radius: 9999px;
+  background: #4f46b5;
+  border: 3px solid #f7efe4;
+  box-shadow: 0 3px 10px rgba(44, 29, 20, 0.35);
+  cursor: pointer;
+}
+
+/* Scrollbar refinements */
+.casebook-scroll::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+.casebook-scroll::-webkit-scrollbar-track {
+  background: rgba(58, 38, 24, 0.08);
+  border-radius: 999px;
+}
+.casebook-scroll::-webkit-scrollbar-thumb {
+  background: rgba(110, 82, 61, 0.38);
+  border-radius: 999px;
+}
+.casebook-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(110, 82, 61, 0.6);
+}
+
+/* Respect reduced motion */
+@media (prefers-reduced-motion: reduce) {
+  .animate-note-sway,
+  .animate-rise-in,
+  .animate-stamp-in {
+    animation: none !important;
+  }
+}

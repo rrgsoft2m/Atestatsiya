@@ -1,0 +1,249 @@
+import { initializeApp } from 'firebase/app';
+import {
+  getAuth,
+  GoogleAuthProvider,
+  signInWithPopup,
+  signOut,
+  type User,
+} from 'firebase/auth';
+import {
+  collection,
+  doc,
+  getDocFromServer,
+  getDocs,
+  getFirestore,
+  limit,
+  query,
+  serverTimestamp,
+  setDoc,
+  where,
+  writeBatch,
+} from 'firebase/firestore';
+import firebaseConfig from '../firebase-applet-config.json';
+import type { AttemptRecord, Question } from './types';
+
+const app = initializeApp(firebaseConfig);
+// CRITICAL: Explicitly pass firestoreDatabaseId from firebase-applet-config.json
+export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+export const auth = getAuth(app);
+const googleProvider = new GoogleAuthProvider();
+
+export const BOOTSTRAPPED_ADMIN_EMAIL = 'rrgsoft2m@gmail.com';
+
+export enum OperationType {
+  CREATE = 'create',
+  UPDATE = 'update',
+  DELETE = 'delete',
+  LIST = 'list',
+  GET = 'get',
+  WRITE = 'write',
+}
+
+export interface FirestoreErrorInfo {
+  error: string;
+  operationType: OperationType;
+  path: string | null;
+  authInfo: {
+    userId?: string | null;
+    email?: string | null;
+    emailVerified?: boolean | null;
+    isAnonymous?: boolean | null;
+    tenantId?: string | null;
+    providerInfo?: {
+      providerId?: string | null;
+      email?: string | null;
+    }[];
+  };
+}
+
+export function handleFirestoreError(
+  error: unknown,
+  operationType: OperationType,
+  path: string | null
+): never {
+  const errInfo: FirestoreErrorInfo = {
+    error: error instanceof Error ? error.message : String(error),
+    authInfo: {
+      userId: auth.currentUser?.uid,
+      email: auth.currentUser?.email,
+      emailVerified: auth.currentUser?.emailVerified,
+      isAnonymous: auth.currentUser?.isAnonymous,
+      tenantId: auth.currentUser?.tenantId,
+      providerInfo:
+        auth.currentUser?.providerData?.map((provider) => ({
+          providerId: provider.providerId,
+          email: provider.email,
+        })) || [],
+    },
+    operationType,
+    path,
+  };
+  console.error('Firestore Error: ', JSON.stringify(errInfo));
+  throw new Error(JSON.stringify(errInfo));
+}
+
+// Startup connection verification per error-handling-and-sdk.md
+export async function testConnection(): Promise<boolean> {
+  try {
+    await getDocFromServer(doc(db, 'test', 'connection'));
+    return true;
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('the client is offline')) {
+      console.error('Please check your Firebase configuration.');
+      return false;
+    }
+    // Permission denied means client reached Firestore online!
+    return true;
+  }
+}
+
+export async function signInWithGoogle(): Promise<User> {
+  const result = await signInWithPopup(auth, googleProvider);
+  return result.user;
+}
+
+export async function signOutFirebase(): Promise<void> {
+  await signOut(auth);
+}
+
+function sanitizeDocId(raw: string): string {
+  return raw
+    .replace(/[^a-zA-Z0-9_-]/g, '_')
+    .slice(0, 120) || `id_${Date.now()}`;
+}
+
+export async function syncAttemptToFirestore(attempt: AttemptRecord): Promise<boolean> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) return false;
+
+  const docId = sanitizeDocId(attempt.id);
+  const path = `attempts/${docId}`;
+  try {
+    await setDoc(doc(db, 'attempts', docId), {
+      ownerUid: user.uid,
+      fullName: attempt.fullName.slice(0, 120),
+      school: attempt.school.slice(0, 140),
+      packTitle: attempt.packTitle.slice(0, 100),
+      mode: attempt.mode,
+      order: attempt.order,
+      category: (attempt.category || 'all').slice(0, 80),
+      totalQuestions: attempt.totalQuestions,
+      correctCount: attempt.correctCount,
+      wrongCount: attempt.wrongCount,
+      unansweredCount: attempt.unansweredCount,
+      percentage: attempt.percentage,
+      durationSeconds: Math.min(86400, Math.max(0, Math.round(attempt.durationSeconds))),
+      timeLimitMinutes: Math.min(600, Math.max(0, Math.round(attempt.timeLimitMinutes))),
+      gradeLabel: attempt.gradeLabel.slice(0, 80),
+      telegramStatus: attempt.telegramStatus,
+      completedAt: attempt.completedAt,
+      createdAt: serverTimestamp(),
+    });
+    return true;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function syncSettingsToFirestore(
+  packTitle: string,
+  packSubtitle: string,
+  totalQuestions: number,
+  activeQuestions: number
+): Promise<boolean> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) return false;
+
+  const path = 'settings/public';
+  try {
+    await setDoc(doc(db, 'settings', 'public'), {
+      packTitle: packTitle.slice(0, 100) || 'Attestatsiya 2026 Bahorgi',
+      packSubtitle: packSubtitle.slice(0, 240),
+      totalQuestions,
+      activeQuestions,
+      updatedAt: serverTimestamp(),
+    });
+    return true;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function syncQuestionsToFirestore(questions: Question[]): Promise<number> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) return 0;
+
+  // Bounded batch sync (max 450 docs per commit to respect Firestore batch limit)
+  const capped = questions.slice(0, 450);
+  let written = 0;
+  const CHUNK = 150;
+  try {
+    for (let i = 0; i < capped.length; i += CHUNK) {
+      const batch = writeBatch(db);
+      const slice = capped.slice(i, i + CHUNK);
+      for (const q of slice) {
+        const docId = sanitizeDocId(`q_${String(q.id)}`);
+        const opts = q.options.slice(0, 6).map((o) => ({
+          text: String(o.text || '').slice(0, 600),
+          is_correct: Boolean(o.is_correct),
+        }));
+        if (opts.length < 2) continue;
+        batch.set(doc(db, 'questions', docId), {
+          question: q.question.slice(0, 2000),
+          options: opts,
+          category: (q.category || 'Umumiy informatika').slice(0, 80),
+          grade: (q.grade || '').slice(0, 40),
+          hasImageRef: Boolean(q.hasImageRef),
+          disabled: Boolean(q.disabled),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        written++;
+      }
+      await batch.commit();
+    }
+    return written;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'questions');
+  }
+}
+
+export async function fetchActiveQuestionsFromFirestore(): Promise<Question[]> {
+  try {
+    const q = query(
+      collection(db, 'questions'),
+      where('disabled', '==', false),
+      limit(1000)
+    );
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => {
+      const data = d.data();
+      return {
+        id: d.id.replace(/^q_/, ''),
+        question: String(data.question || ''),
+        options: Array.isArray(data.options) ? data.options : [],
+        category: typeof data.category === 'string' ? data.category : undefined,
+        grade: typeof data.grade === 'string' && data.grade ? data.grade : undefined,
+        hasImageRef: Boolean(data.hasImageRef),
+        disabled: Boolean(data.disabled),
+      };
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'questions');
+  }
+}
+
+export async function fetchCloudAttemptsCount(): Promise<number> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) return 0;
+  try {
+    const isBootstrappedAdmin = user.email === BOOTSTRAPPED_ADMIN_EMAIL;
+    const q = isBootstrappedAdmin
+      ? query(collection(db, 'attempts'), limit(500))
+      : query(collection(db, 'attempts'), where('ownerUid', '==', user.uid), limit(200));
+    const snap = await getDocs(q);
+    return snap.size;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'attempts');
+  }
+}

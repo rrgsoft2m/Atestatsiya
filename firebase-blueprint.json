@@ -1,0 +1,242 @@
+{
+  "entities": {
+    "Setting": {
+      "title": "PublicSetting",
+      "description": "Public test pack metadata shown on the landing screen and configuration modal.",
+      "type": "object",
+      "properties": {
+        "packTitle": {
+          "type": "string",
+          "description": "Display title of the active test pack.",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "packSubtitle": {
+          "type": "string",
+          "description": "Short subtitle describing the active test pack.",
+          "maxLength": 240
+        },
+        "totalQuestions": {
+          "type": "number",
+          "description": "Total number of questions in the bank."
+        },
+        "activeQuestions": {
+          "type": "number",
+          "description": "Number of enabled questions available for tests."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last update."
+        }
+      },
+      "required": ["packTitle", "packSubtitle", "totalQuestions", "activeQuestions", "updatedAt"]
+    },
+    "Question": {
+      "title": "Question",
+      "description": "Single multiple-choice attestation question stored in Firestore.",
+      "type": "object",
+      "properties": {
+        "question": {
+          "type": "string",
+          "description": "Cleaned question prompt text.",
+          "minLength": 3,
+          "maxLength": 2000
+        },
+        "options": {
+          "type": "array",
+          "description": "Answer options (2 to 6 entries) with text and is_correct flag."
+        },
+        "category": {
+          "type": "string",
+          "description": "Topic category name.",
+          "maxLength": 80
+        },
+        "grade": {
+          "type": "string",
+          "description": "Optional school grade tag (e.g., 6-sinf).",
+          "maxLength": 40
+        },
+        "hasImageRef": {
+          "type": "boolean",
+          "description": "Whether the question text references an external image."
+        },
+        "disabled": {
+          "type": "boolean",
+          "description": "Whether the question is hidden from active tests."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": ["question", "options", "disabled", "createdAt", "updatedAt"]
+    },
+    "Attempt": {
+      "title": "Attempt",
+      "description": "Completed teacher test attempt record with mastery percentage and Telegram status.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the submitting user.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "fullName": {
+          "type": "string",
+          "description": "Teacher full name.",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "school": {
+          "type": "string",
+          "description": "Teacher school name or number.",
+          "minLength": 2,
+          "maxLength": 140
+        },
+        "packTitle": {
+          "type": "string",
+          "description": "Name of the test pack at submission time.",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "mode": {
+          "type": "string",
+          "description": "Test mode used.",
+          "enum": ["practice", "exam", "free"]
+        },
+        "order": {
+          "type": "string",
+          "description": "Question selection order.",
+          "enum": ["smart", "random", "mistakes"]
+        },
+        "category": {
+          "type": "string",
+          "description": "Selected category filter or 'all'.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "totalQuestions": {
+          "type": "number",
+          "description": "Total number of questions in the attempt."
+        },
+        "correctCount": {
+          "type": "number",
+          "description": "Count of correctly answered questions."
+        },
+        "wrongCount": {
+          "type": "number",
+          "description": "Count of wrongly answered questions."
+        },
+        "unansweredCount": {
+          "type": "number",
+          "description": "Count of unanswered questions."
+        },
+        "percentage": {
+          "type": "number",
+          "description": "Score percentage from 0 to 100."
+        },
+        "durationSeconds": {
+          "type": "number",
+          "description": "Total time spent in seconds."
+        },
+        "timeLimitMinutes": {
+          "type": "number",
+          "description": "Configured time limit in minutes (0 if untimed)."
+        },
+        "gradeLabel": {
+          "type": "string",
+          "description": "Calculated Uzbek grade label.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "telegramStatus": {
+          "type": "string",
+          "description": "Telegram delivery status.",
+          "enum": ["sent", "failed", "skipped"]
+        },
+        "completedAt": {
+          "type": "string",
+          "description": "ISO timestamp when test ended.",
+          "minLength": 10,
+          "maxLength": 40
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        }
+      },
+      "required": [
+        "ownerUid",
+        "fullName",
+        "school",
+        "packTitle",
+        "mode",
+        "order",
+        "category",
+        "totalQuestions",
+        "correctCount",
+        "wrongCount",
+        "unansweredCount",
+        "percentage",
+        "durationSeconds",
+        "timeLimitMinutes",
+        "gradeLabel",
+        "telegramStatus",
+        "completedAt",
+        "createdAt"
+      ]
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Allowlisted admin UID document granting full management access.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "description": "Verified email address of the admin.",
+          "minLength": 3,
+          "maxLength": 160
+        },
+        "role": {
+          "type": "string",
+          "description": "Role label.",
+          "enum": ["admin"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        }
+      },
+      "required": ["email", "role", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/Setting" },
+      "description": "Public test pack metadata (document ID 'public')."
+    },
+    "/questions/{questionId}": {
+      "schema": { "$ref": "#/entities/Question" },
+      "description": "Attestation test question bank."
+    },
+    "/attempts/{attemptId}": {
+      "schema": { "$ref": "#/entities/Attempt" },
+      "description": "Individual completed test attempt records."
+    },
+    "/admins/{adminUid}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Server/admin-managed admin allowlist."
+    }
+  }
+}

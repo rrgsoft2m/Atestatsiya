@@ -1,0 +1,186 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---------- Shared Primitives ----------
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isAdmin() {
+      return isVerified() && (
+        request.auth.token.email == 'rrgsoft2m@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    // ---------- Validation Blueprints ----------
+    function isValidSetting(data) {
+      return data.keys().hasAll(['packTitle', 'packSubtitle', 'totalQuestions', 'activeQuestions', 'updatedAt'])
+        && data.keys().hasOnly(['packTitle', 'packSubtitle', 'totalQuestions', 'activeQuestions', 'updatedAt'])
+        && data.packTitle is string && data.packTitle.size() >= 1 && data.packTitle.size() <= 100
+        && data.packSubtitle is string && data.packSubtitle.size() <= 240
+        && data.totalQuestions is number && data.totalQuestions >= 0 && data.totalQuestions <= 50000
+        && data.activeQuestions is number && data.activeQuestions >= 0 && data.activeQuestions <= data.totalQuestions
+        && data.updatedAt == request.time;
+    }
+
+    function isValidOptionItem(opt) {
+      return opt is map
+        && opt.keys().hasAll(['text', 'is_correct'])
+        && opt.keys().hasOnly(['text', 'is_correct'])
+        && opt.text is string && opt.text.size() >= 1 && opt.text.size() <= 600
+        && opt.is_correct is bool;
+    }
+
+    function isValidQuestionOptionList(opts) {
+      return opts is list
+        && opts.size() >= 2
+        && opts.size() <= 6
+        && isValidOptionItem(opts[0])
+        && isValidOptionItem(opts[1]);
+    }
+
+    function isValidQuestion(data) {
+      return data.keys().hasAll(['question', 'options', 'disabled', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['question', 'options', 'category', 'grade', 'hasImageRef', 'disabled', 'createdAt', 'updatedAt'])
+        && data.question is string && data.question.size() >= 3 && data.question.size() <= 2000
+        && isValidQuestionOptionList(data.options)
+        && (!('category' in data) || (data.category is string && data.category.size() <= 80))
+        && (!('grade' in data) || (data.grade is string && data.grade.size() <= 40))
+        && (!('hasImageRef' in data) || (data.hasImageRef is bool))
+        && data.disabled is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAttempt(data) {
+      return data.keys().hasAll([
+          'ownerUid', 'fullName', 'school', 'packTitle', 'mode', 'order', 'category',
+          'totalQuestions', 'correctCount', 'wrongCount', 'unansweredCount',
+          'percentage', 'durationSeconds', 'timeLimitMinutes', 'gradeLabel',
+          'telegramStatus', 'completedAt', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerUid', 'fullName', 'school', 'packTitle', 'mode', 'order', 'category',
+          'totalQuestions', 'correctCount', 'wrongCount', 'unansweredCount',
+          'percentage', 'durationSeconds', 'timeLimitMinutes', 'gradeLabel',
+          'telegramStatus', 'completedAt', 'createdAt'
+        ])
+        && data.ownerUid is string && isValidId(data.ownerUid)
+        && data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 120
+        && data.school is string && data.school.size() >= 2 && data.school.size() <= 140
+        && data.packTitle is string && data.packTitle.size() >= 1 && data.packTitle.size() <= 100
+        && data.mode in ['practice', 'exam', 'free']
+        && data.order in ['smart', 'random', 'mistakes']
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 80
+        && data.totalQuestions is number && data.totalQuestions >= 1 && data.totalQuestions <= 500
+        && data.correctCount is number && data.correctCount >= 0 && data.correctCount <= data.totalQuestions
+        && data.wrongCount is number && data.wrongCount >= 0 && data.wrongCount <= data.totalQuestions
+        && data.unansweredCount is number && data.unansweredCount >= 0 && data.unansweredCount <= data.totalQuestions
+        && (data.correctCount + data.wrongCount + data.unansweredCount) == data.totalQuestions
+        && data.percentage is number && data.percentage >= 0 && data.percentage <= 100
+        && data.durationSeconds is number && data.durationSeconds >= 0 && data.durationSeconds <= 86400
+        && data.timeLimitMinutes is number && data.timeLimitMinutes >= 0 && data.timeLimitMinutes <= 600
+        && data.gradeLabel is string && data.gradeLabel.size() >= 1 && data.gradeLabel.size() <= 80
+        && data.telegramStatus in ['sent', 'failed', 'skipped']
+        && data.completedAt is string && data.completedAt.size() >= 10 && data.completedAt.size() <= 40
+        && data.createdAt is timestamp;
+    }
+
+    function isValidAdminRecord(data) {
+      return data.keys().hasAll(['email', 'role', 'createdAt'])
+        && data.keys().hasOnly(['email', 'role', 'createdAt'])
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && data.role == 'admin'
+        && data.createdAt is timestamp;
+    }
+
+    // ---------- Public Settings ----------
+    match /settings/{settingId} {
+      allow get: if isValidId(settingId) && settingId == 'public';
+      allow list: if false;
+      allow create: if isAdmin() && isValidId(settingId) && settingId == 'public' && isValidSetting(incoming());
+      allow update: if isAdmin()
+        && isValidId(settingId)
+        && settingId == 'public'
+        && isValidSetting(incoming())
+        && incoming().diff(existing()).affectedKeys().hasOnly(['packTitle', 'packSubtitle', 'totalQuestions', 'activeQuestions', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    // ---------- Questions Bank ----------
+    match /questions/{questionId} {
+      allow get: if isValidId(questionId) && (existing().disabled == false || isAdmin());
+      allow list: if existing().disabled == false || isAdmin();
+      allow create: if isAdmin()
+        && isValidId(questionId)
+        && isValidQuestion(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(questionId)
+        && isValidQuestion(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['question', 'options', 'category', 'grade', 'hasImageRef', 'disabled', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(questionId);
+    }
+
+    // ---------- Test Attempts (PII Isolated) ----------
+    match /attempts/{attemptId} {
+      allow get: if isValidId(attemptId) && (
+        isAdmin() || (isVerified() && existing().ownerUid == request.auth.uid)
+      );
+      allow list: if isAdmin() || (isVerified() && existing().ownerUid == request.auth.uid);
+      allow create: if isVerified()
+        && isValidId(attemptId)
+        && isValidAttempt(incoming())
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(attemptId)
+        && isValidAttempt(incoming())
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['telegramStatus']);
+      allow delete: if isAdmin() && isValidId(attemptId);
+    }
+
+    // ---------- Admin Allowlist ----------
+    match /admins/{adminUid} {
+      allow get: if isAdmin() && isValidId(adminUid);
+      allow list: if isAdmin();
+      allow create: if isAdmin()
+        && isValidId(adminUid)
+        && isValidAdminRecord(incoming())
+        && incoming().createdAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(adminUid)
+        && isValidAdminRecord(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'role']);
+      allow delete: if isAdmin() && isValidId(adminUid);
+    }
+  }
+}

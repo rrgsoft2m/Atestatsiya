@@ -1,0 +1,6 @@
+{
+  "name": "Attestatsiya Casebook",
+  "description": "O'qituvchilar uchun attestatsiya test tizimi: JSON va Word (.docx) test yuklash, Smart-Navbat, Imtihon rejimi, Telegram bot natija yuborish va admin statistika paneli.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
