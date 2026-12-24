@@ -83,6 +83,7 @@ export function AdminDashboard({ onClose, onDataChanged }: AdminDashboardProps) 
   // Keep admin token purely in React state (never localStorage/sessionStorage)
   const [token, setToken] = useState<string | null>(null);
   const [backendAvailable, setBackendAvailable] = useState<boolean | null>(null);
+  const [isServerless, setIsServerless] = useState(false);
   const [authLoading, setAuthLoading] = useState(true);
   const [needsSetup, setNeedsSetup] = useState(false);
   const [passwordInput, setPasswordInput] = useState('');
@@ -144,6 +145,7 @@ export function AdminDashboard({ onClose, onDataChanged }: AdminDashboardProps) 
       fbUser.emailVerified &&
       fbUser.email === BOOTSTRAPPED_ADMIN_EMAIL
   );
+  const useBrowserDataStore = backendAvailable === false || isServerless;
   const isAuthenticated = Boolean(token) || isCloudAdmin;
 
   const showToast = useCallback((type: 'ok' | 'err', text: string) => {
@@ -175,8 +177,9 @@ export function AdminDashboard({ onClose, onDataChanged }: AdminDashboardProps) 
           setBackendAvailable(false);
           return;
         }
-        const data = (await r.json()) as { needsSetup?: boolean };
+        const data = (await r.json()) as { needsSetup?: boolean; serverless?: boolean };
         setBackendAvailable(true);
+        setIsServerless(Boolean(data.serverless));
         setNeedsSetup(Boolean(data.needsSetup));
       })
       .catch(() => {
@@ -192,7 +195,7 @@ export function AdminDashboard({ onClose, onDataChanged }: AdminDashboardProps) 
   }, []);
 
   const loadAllAdminData = useCallback(async () => {
-    if (token) {
+    if (token && !isServerless) {
       try {
         const [anRes, qRes, tgRes] = await Promise.all([
           authFetch('/api/admin/analytics'),
@@ -227,14 +230,37 @@ export function AdminDashboard({ onClose, onDataChanged }: AdminDashboardProps) 
       return;
     }
 
-    if (!isCloudAdmin) return;
+    if (!isAuthenticated) return;
+
+    // Fetch live Telegram env status from Vercel serverless API when logged in with admin password
+    if (token && isServerless) {
+      try {
+        const tgRes = await authFetch('/api/admin/telegram');
+        if (tgRes.status === 401) {
+          setToken(null);
+          return;
+        }
+        if (isJsonResponse(tgRes)) {
+          const tgData = (await tgRes.json()) as TelegramSettingsPublic;
+          setTelegramCfg(tgData);
+          setTgChatIdInput(tgData.chatId || '');
+          setTgGroupLabel(tgData.groupLabel || '');
+          setTgAutoSend(tgData.autoSend);
+        }
+      } catch {
+        // non-fatal
+      }
+    }
 
     try {
       const localMeta = loadLocalPackMeta();
+      const canReadCloudAdmin = Boolean(
+        fbUser && fbUser.emailVerified && fbUser.email === BOOTSTRAPPED_ADMIN_EMAIL
+      );
       const [fsSettings, fsQuestions, fsAttempts] = await Promise.all([
         fetchPublicSettingsFromFirestore().catch(() => null),
-        fetchAllQuestionsFromFirestore().catch(() => []),
-        fetchCloudAttempts().catch(() => []),
+        canReadCloudAdmin ? fetchAllQuestionsFromFirestore().catch(() => []) : Promise.resolve([]),
+        canReadCloudAdmin ? fetchCloudAttempts().catch(() => []) : Promise.resolve([]),
       ]);
 
       const resolvedTitle = fsSettings?.packTitle || localMeta.packTitle;
@@ -257,9 +283,9 @@ export function AdminDashboard({ onClose, onDataChanged }: AdminDashboardProps) 
 
       setAnalytics(buildAnalyticsFromAttempts(mergedAttempts));
     } catch {
-      showToast('err', "Firestore ma'lumotlarini yuklashda xato yuz berdi.");
+      showToast('err', "Ma'lumotlarni yuklashda xato yuz berdi.");
     }
-  }, [authFetch, isCloudAdmin, showToast, token]);
+  }, [authFetch, fbUser, isAuthenticated, isServerless, showToast, token]);
 
   useEffect(() => {
     if (isAuthenticated) {
@@ -319,7 +345,7 @@ export function AdminDashboard({ onClose, onDataChanged }: AdminDashboardProps) 
       const lower = file.name.toLowerCase();
       if (lower.endsWith('.json')) {
         const text = await file.text();
-        if (backendAvailable === false) {
+        if (useBrowserDataStore) {
           const parsed = parseQuestionsFromJson(text);
           if (parsed.error) {
             showToast('err', parsed.error);
@@ -355,7 +381,7 @@ export function AdminDashboard({ onClose, onDataChanged }: AdminDashboardProps) 
           imageRefCount: data.imageRefCount || 0,
         });
       } else if (lower.endsWith('.docx')) {
-        if (backendAvailable === false) {
+        if (useBrowserDataStore) {
           const rawText = await extractDocxTextInBrowser(file);
           const parsed = parseQuestionsFromText(rawText);
           setImportPreview({
@@ -407,7 +433,7 @@ export function AdminDashboard({ onClose, onDataChanged }: AdminDashboardProps) 
     if (!importPreview) return;
     setUploading(true);
     try {
-      if (backendAvailable === false) {
+      if (useBrowserDataStore) {
         const prepared = importPreview.questions.map((q) => ({
           ...q,
           disabled: skipImageRefs && q.hasImageRef ? true : Boolean(q.disabled),
@@ -472,7 +498,7 @@ export function AdminDashboard({ onClose, onDataChanged }: AdminDashboardProps) 
   };
 
   const handleToggleImageRefs = async (disable: boolean) => {
-    if (backendAvailable === false) {
+    if (useBrowserDataStore) {
       let affected = 0;
       const next = questions.map((q) => {
         if (q.hasImageRef) {
@@ -518,7 +544,7 @@ export function AdminDashboard({ onClose, onDataChanged }: AdminDashboardProps) 
   };
 
   const handleSavePackMeta = async () => {
-    if (backendAvailable === false) {
+    if (useBrowserDataStore) {
       const activeCount = questions.filter((q) => !q.disabled).length;
       saveLocalPackMeta(packTitle, packSubtitle);
       try {
@@ -604,7 +630,7 @@ export function AdminDashboard({ onClose, onDataChanged }: AdminDashboardProps) 
       return;
     }
 
-    if (backendAvailable === false) {
+    if (useBrowserDataStore) {
       const normalized = normalizeQuestion(
         {
           id: editingQ?.id ?? `q_${Date.now()}`,
@@ -658,7 +684,7 @@ export function AdminDashboard({ onClose, onDataChanged }: AdminDashboardProps) 
   };
 
   const handleDeleteQuestion = async (id: string | number) => {
-    if (backendAvailable === false) {
+    if (useBrowserDataStore) {
       const next = questions.filter((q) => String(q.id) !== String(id));
       setQuestions(next);
       saveLocalQuestions(next);
@@ -742,12 +768,19 @@ export function AdminDashboard({ onClose, onDataChanged }: AdminDashboardProps) 
     setTgTesting(true);
     try {
       const resp = await authFetch('/api/admin/telegram/test', { method: 'POST' });
-      const data = (await resp.json()) as { ok?: boolean; error?: string };
+      if (resp.status === 401) {
+        setToken(null);
+        showToast('err', 'Sessiya muddati tugadi, iltimos qayta kiring.');
+        return;
+      }
+      const data = (await resp.json().catch(() => ({}))) as { ok?: boolean; error?: string };
       if (resp.ok && data.ok) {
         showToast('ok', 'Sinov xabari Telegram guruhga yuborildi!');
       } else {
         showToast('err', data.error || "Sinov xabari yuborilmadi.");
       }
+    } catch {
+      showToast('err', "Server bilan aloqa uzildi.");
     } finally {
       setTgTesting(false);
     }
@@ -757,19 +790,35 @@ export function AdminDashboard({ onClose, onDataChanged }: AdminDashboardProps) 
     if (backendAvailable === false) {
       showToast(
         'err',
-        "Telegram bot tokenini himoyalash uchun backend server kerak (Vercel static rejimida ishlamaydi)."
+        "Telegram bot tokenini himoyalash uchun backend server kerak."
       );
       return;
     }
-    const resp = await authFetch(`/api/admin/attempts/${id}/resend-telegram`, { method: 'POST' });
-    const data = (await resp.json()) as { ok?: boolean; telegramError?: string };
-    if (data.ok) showToast('ok', 'Natija Telegram guruhga yuborildi.');
-    else showToast('err', data.telegramError || 'Yuborishda xatolik.');
+    const targetAttempt = analytics?.recentAttempts.find((a) => a.id === id);
+    const resp = isServerless
+      ? await fetch(`/api/results/${encodeURIComponent(id)}/retry-telegram`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ attempt: targetAttempt }),
+        })
+      : await authFetch(`/api/admin/attempts/${encodeURIComponent(id)}/resend-telegram`, {
+          method: 'POST',
+        });
+    const data = (await resp.json().catch(() => ({}))) as {
+      ok?: boolean;
+      telegramStatus?: string;
+      telegramError?: string;
+    };
+    if (data.ok || data.telegramStatus === 'sent') {
+      showToast('ok', 'Natija Telegram guruhga yuborildi.');
+    } else {
+      showToast('err', data.telegramError || 'Yuborishda xatolik.');
+    }
     loadAllAdminData();
   };
 
   const handleDeleteAttempt = async (id: string) => {
-    if (backendAvailable === false) {
+    if (useBrowserDataStore) {
       deleteLocalAttempt(id);
       try {
         await deleteAttemptFromFirestore(id);
@@ -1586,9 +1635,32 @@ export function AdminDashboard({ onClose, onDataChanged }: AdminDashboardProps) 
 
             {backendAvailable === false && (
               <div className="rounded-xl bg-[#fbf1df] border border-[#dfc59c] px-4 py-3 text-xs sm:text-sm font-semibold text-[#5a3b20]">
-                Vercel static hostingda backend server ishlamagani uchun Telegram Bot Token bu
-                yerda saqlanmaydi. Bot orqali avtomatik yuborish uchun ilovani serverli muhitda
-                (masalan, AI Studio serveri yoki alohida serverless API route) ishlating.
+                Backend server ulanmagani uchun Telegram Bot Token bu yerda saqlanmaydi.
+              </div>
+            )}
+
+            {isServerless && (
+              <div
+                className={`rounded-xl border px-4 py-3 text-xs sm:text-sm font-semibold ${
+                  telegramCfg?.configured
+                    ? 'bg-[#e6f5ec] border-[#b4dcc5] text-[#1d5239]'
+                    : 'bg-[#fbf1df] border-[#dfc59c] text-[#5a3b20]'
+                }`}
+              >
+                {telegramCfg?.configured ? (
+                  <>
+                    ✅ Telegram bot Vercel serverida ulangan! Natijalar test yakunlanganda{' '}
+                    <span className="font-mono">{telegramCfg.chatId}</span> guruhiga avtomatik
+                    yuboriladi. Pastdagi <b>Sinov xabari yuborish</b> tugmasi bilan tekshiring.
+                  </>
+                ) : (
+                  <>
+                    Vercel muhitida botni ishga tushirish uchun <b>Vercel → Settings → Environment Variables</b>{' '}
+                    bo&apos;limiga quyidagi 2 ta o&apos;zgaruvchini qo&apos;shib, qayta deploy qiling:{' '}
+                    <code className="font-mono font-bold">TELEGRAM_BOT_TOKEN</code> va{' '}
+                    <code className="font-mono font-bold">TELEGRAM_CHAT_ID</code>.
+                  </>
+                )}
               </div>
             )}
 
@@ -1605,7 +1677,7 @@ export function AdminDashboard({ onClose, onDataChanged }: AdminDashboardProps) 
                     ? `Saqlangan: ${telegramCfg.maskedToken} (o'zgartirish uchun yangisini kiriting)`
                     : '123456789:AAH...'
                 }
-                disabled={backendAvailable === false || telegramCfg?.envControlled}
+                disabled={useBrowserDataStore || telegramCfg?.envControlled}
                 className="w-full rounded-xl bg-white border border-[#d5c1a4] px-3.5 py-2.5 text-sm font-mono disabled:opacity-60"
               />
             </div>
@@ -1618,7 +1690,7 @@ export function AdminDashboard({ onClose, onDataChanged }: AdminDashboardProps) 
                 value={tgChatIdInput}
                 onChange={(e) => setTgChatIdInput(e.target.value)}
                 placeholder="-1001234567890 yoki @guruh_nomi"
-                disabled={backendAvailable === false || telegramCfg?.envControlled}
+                disabled={useBrowserDataStore || telegramCfg?.envControlled}
                 className="w-full rounded-xl bg-white border border-[#d5c1a4] px-3.5 py-2.5 text-sm font-mono disabled:opacity-60"
               />
             </div>
@@ -1631,7 +1703,7 @@ export function AdminDashboard({ onClose, onDataChanged }: AdminDashboardProps) 
                 value={tgGroupLabel}
                 onChange={(e) => setTgGroupLabel(e.target.value)}
                 placeholder="Attestatsiya natijalari guruhi"
-                disabled={backendAvailable === false}
+                disabled={useBrowserDataStore}
                 className="w-full rounded-xl bg-white border border-[#d5c1a4] px-3.5 py-2.5 text-sm disabled:opacity-60"
               />
             </div>
@@ -1641,7 +1713,7 @@ export function AdminDashboard({ onClose, onDataChanged }: AdminDashboardProps) 
                 type="checkbox"
                 checked={tgAutoSend}
                 onChange={(e) => setTgAutoSend(e.target.checked)}
-                disabled={backendAvailable === false}
+                disabled={useBrowserDataStore}
               />
               Test yakunlanishi bilan natijani guruhga avtomatik yuborish
             </label>
@@ -1649,7 +1721,7 @@ export function AdminDashboard({ onClose, onDataChanged }: AdminDashboardProps) 
             <div className="flex items-center gap-2.5 pt-2 flex-wrap">
               <button
                 type="submit"
-                disabled={backendAvailable === false}
+                disabled={useBrowserDataStore}
                 className="px-5 py-2.5 rounded-xl bg-[#4f46b5] hover:bg-[#433aa3] text-white font-bold text-sm cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 Sozlamalarni saqlash

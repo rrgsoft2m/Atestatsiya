@@ -473,6 +473,12 @@ async function startServer() {
     res.json(buildPublicSummary());
   });
 
+  // Public telegram readiness check (boolean only — never exposes token or chatId)
+  app.get('/api/public/telegram-status', (_req, res) => {
+    const tg = getEffectiveTelegram();
+    res.json({ configured: Boolean(tg.botToken && tg.chatId) });
+  });
+
   // Public questions for test session (strips nothing needed for practice instant feedback,
   // while final score is always recomputed server-side from store.questions)
   app.get('/api/questions', (req, res) => {
@@ -657,6 +663,7 @@ async function startServer() {
       needsSetup,
       envControlled: Boolean(envPass),
       authenticated,
+      serverless: false,
     });
   });
 

@@ -57,8 +57,27 @@ export function ResultView({
   const handleRetryTelegram = async () => {
     setRetryingTg(true);
     try {
-      const resp = await fetch(`/api/results/${attempt.id}/retry-telegram`, {
+      const resp = await fetch(`/api/results/${encodeURIComponent(attempt.id)}/retry-telegram`, {
         method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          attempt: {
+            id: attempt.id,
+            fullName: attempt.fullName,
+            school: attempt.school,
+            packTitle: attempt.packTitle,
+            mode: attempt.mode,
+            order: attempt.order,
+            category: attempt.category,
+            totalQuestions: attempt.totalQuestions,
+            correctCount: attempt.correctCount,
+            wrongCount: attempt.wrongCount,
+            unansweredCount: attempt.unansweredCount,
+            durationSeconds: attempt.durationSeconds,
+            timeLimitMinutes: attempt.timeLimitMinutes,
+            completedAt: attempt.completedAt,
+          },
+        }),
       });
       const ct = resp.headers.get('content-type') || '';
       if (!ct.includes('application/json')) {

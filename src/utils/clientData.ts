@@ -12,7 +12,7 @@ import type {
   TestMode,
 } from '../types';
 
-const LOCAL_QUESTIONS_KEY = 'attestatsiya_local_questions_v1';
+const LOCAL_QUESTIONS_KEY = 'attestatsiya_local_questions_v2';
 const LOCAL_PACK_KEY = 'attestatsiya_local_pack_v1';
 const LOCAL_ATTEMPTS_KEY = 'attestatsiya_local_attempts_v1';
 

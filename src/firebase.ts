@@ -239,8 +239,8 @@ export async function syncQuestionsToFirestore(questions: Question[]): Promise<n
   const user = auth.currentUser;
   if (!user || !user.emailVerified) return 0;
 
-  // Bounded batch sync (max 450 docs per commit to respect Firestore batch limit)
-  const capped = questions.slice(0, 450);
+  // Bounded batch sync (chunks of 150 respect Firestore 500-write batch limit)
+  const capped = questions.slice(0, 2500);
   let written = 0;
   const CHUNK = 150;
   try {

@@ -151,6 +151,17 @@ export default function App() {
       localAttempts.map((a) => `${a.fullName.trim().toLowerCase()}|${a.school.trim().toLowerCase()}`)
     ).size;
 
+    let tgConfigured = false;
+    try {
+      const tgRes = await fetch('/api/public/telegram-status');
+      if (isJsonResponse(tgRes)) {
+        const tgData = (await tgRes.json()) as { configured?: boolean };
+        tgConfigured = Boolean(tgData.configured);
+      }
+    } catch {
+      tgConfigured = false;
+    }
+
     setAllQuestions(activePool);
     setSummary(
       buildSummaryFromState(
@@ -159,7 +170,7 @@ export default function App() {
         effectiveQuestions,
         localAttempts.length,
         uniqueTeachers,
-        false
+        tgConfigured
       )
     );
   }, []);
@@ -301,6 +312,7 @@ export default function App() {
       const payload = {
         fullName: teacher.fullName,
         school: teacher.school,
+        packTitle: summary.packTitle,
         mode: activeConfig.mode,
         order: activeConfig.order,
         category: activeConfig.category,
@@ -314,6 +326,7 @@ export default function App() {
 
       let attempt: AttemptRecord | null = null;
       let serverError: string | null = null;
+      let usedCustomFallback = false;
 
       try {
         const resp = await fetch('/api/results', {
@@ -323,9 +336,14 @@ export default function App() {
         });
         const ct = resp.headers.get('content-type') || '';
         if (ct.includes('application/json')) {
-          const body = (await resp.json()) as AttemptRecord & { error?: string };
+          const body = (await resp.json()) as AttemptRecord & {
+            error?: string;
+            fallback?: boolean;
+          };
           if (resp.ok && body.id) {
             attempt = body;
+          } else if (body.fallback) {
+            usedCustomFallback = true;
           } else {
             serverError = body.error || 'Natijani saqlab bo‘lmadi.';
           }
@@ -353,6 +371,29 @@ export default function App() {
           sessionQuestions,
           answersMap,
         });
+
+        // If custom questions bypassed server scoring on Vercel, still dispatch Telegram notification
+        if (usedCustomFallback && summary.telegramConfigured) {
+          try {
+            const tgResp = await fetch(`/api/results/${encodeURIComponent(attempt.id)}/retry-telegram`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ attempt }),
+            });
+            if (isJsonResponse(tgResp)) {
+              const tgData = (await tgResp.json()) as {
+                telegramStatus?: AttemptRecord['telegramStatus'];
+                telegramError?: string;
+              };
+              if (tgData.telegramStatus) {
+                attempt.telegramStatus = tgData.telegramStatus;
+                attempt.telegramError = tgData.telegramError;
+              }
+            }
+          } catch {
+            // non-fatal
+          }
+        }
       }
 
       // Always keep a compact local copy for static/offline resilience
