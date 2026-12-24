@@ -60,6 +60,14 @@ export function ResultView({
       const resp = await fetch(`/api/results/${attempt.id}/retry-telegram`, {
         method: 'POST',
       });
+      const ct = resp.headers.get('content-type') || '';
+      if (!ct.includes('application/json')) {
+        onUpdateTelegramStatus(
+          'skipped',
+          "Telegram bot tokenini himoyalash uchun backend server kerak (Vercel static rejimida mavjud emas)."
+        );
+        return;
+      }
       const data = (await resp.json()) as {
         telegramStatus?: AttemptRecord['telegramStatus'];
         telegramError?: string;
@@ -172,7 +180,8 @@ export function ResultView({
                 ? "Natija Telegram guruhga muvaffaqiyatli yuborildi."
                 : attempt.telegramStatus === 'failed'
                 ? `Telegramga yuborishda xato: ${attempt.telegramError || "Ulanishni tekshiring"}`
-                : "Telegram bot hali ulanmagan (natija serverda saqlandi)."}
+                : attempt.telegramError ||
+                  "Telegram bot hali ulanmagan (natija brauzer va serverda saqlandi)."}
             </span>
           </div>
           {attempt.telegramStatus !== 'sent' && (

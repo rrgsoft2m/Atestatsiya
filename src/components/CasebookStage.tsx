@@ -276,8 +276,8 @@ export function CasebookStage({
     leaveTimer: 0 as number | ReturnType<typeof setTimeout>,
   });
 
-  // Compute rest lens point once
-  const restLens = useMemo(() => unproject(490, 290, 44, 0, 0), []);
+  // Compute rest lens point once (positioned over the bridge right above the banner so banner reads clearly)
+  const restLens = useMemo(() => unproject(530, 260, 44, 0, 0), []);
   useEffect(() => {
     stateRef.current.lensU = restLens[0];
     stateRef.current.lensV = restLens[1];
@@ -727,14 +727,14 @@ export function CasebookStage({
         >
           {imagesOk ? (
             <div className="relative" style={spriteStyle('note')}>
-              <div className="absolute inset-0 flex flex-col items-center justify-center px-6 pt-3 text-center">
+              <div className="absolute inset-x-[16%] top-[24%] bottom-[22%] flex flex-col items-center justify-center rounded-sm bg-[#f3ead7]/95 px-3 py-2 text-center shadow-[inset_0_0_0_1px_rgba(110,82,61,0.18)]">
                 <span className="font-hand text-[28px] leading-none text-[#b02a20]">
                   {current.noteLine1}
                 </span>
-                <span className="font-hand text-[24px] leading-tight text-[#3a2618] mt-1">
+                <span className="font-hand text-[23px] leading-tight text-[#3a2618] mt-1">
                   {current.noteLine2}
                 </span>
-                <span className="text-[11px] font-bold uppercase tracking-wider text-[#6e523d] mt-1 tabular-nums">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-[#6e523d] mt-1.5 tabular-nums">
                   {totalQuestions} ta test bazada
                 </span>
               </div>

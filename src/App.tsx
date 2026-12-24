@@ -7,7 +7,13 @@ import { QuizRunner } from './components/QuizRunner';
 import { ResultView } from './components/ResultView';
 import { RoomBackdrop } from './components/RoomBackdrop';
 import { TestConfigModal } from './components/TestConfigModal';
-import { auth, syncAttemptToFirestore, testConnection } from './firebase';
+import {
+  auth,
+  fetchActiveQuestionsFromFirestore,
+  fetchPublicSettingsFromFirestore,
+  syncAttemptToFirestore,
+  testConnection,
+} from './firebase';
 import type {
   AttemptRecord,
   PublicSummary,
@@ -16,6 +22,16 @@ import type {
   TestConfig,
 } from './types';
 import {
+  buildSummaryFromState,
+  gradeAttemptLocally,
+  loadLocalAttempts,
+  loadLocalPackMeta,
+  loadLocalQuestions,
+  saveLocalAttempt,
+  saveLocalPackMeta,
+  saveLocalQuestions,
+} from './utils/clientData';
+import {
   loadSavedTeacher,
   loadTeacherProgress,
   saveTeacher,
@@ -23,6 +39,11 @@ import {
 } from './utils/storage';
 
 type ViewMode = 'landing' | 'quiz' | 'result' | 'admin';
+
+function isJsonResponse(res: Response): boolean {
+  const ct = res.headers.get('content-type') || '';
+  return res.ok && ct.includes('application/json');
+}
 
 function shuffleArray<T>(arr: T[]): T[] {
   const copy = [...arr];
@@ -38,19 +59,23 @@ export default function App() {
   const [activeCase, setActiveCase] = useState(0);
   const [portraitOk, setPortraitOk] = useState(true);
 
-  const [summary, setSummary] = useState<PublicSummary>({
-    packTitle: 'Attestatsiya 2026 Bahorgi',
-    packSubtitle: "O'qituvchilar uchun attestatsiya test tizimi",
-    totalQuestions: 0,
-    activeQuestions: 0,
-    imageRefCount: 0,
-    categories: [],
-    totalAttempts: 0,
-    uniqueTeachers: 0,
-    telegramConfigured: false,
+  const [allQuestions, setAllQuestions] = useState<Question[]>(() => loadLocalQuestions());
+  const [summary, setSummary] = useState<PublicSummary>(() => {
+    const meta = loadLocalPackMeta();
+    const initialQuestions = loadLocalQuestions();
+    const localAttempts = loadLocalAttempts();
+    const uniqueTeachers = new Set(
+      localAttempts.map((a) => `${a.fullName.trim().toLowerCase()}|${a.school.trim().toLowerCase()}`)
+    ).size;
+    return buildSummaryFromState(
+      meta.packTitle,
+      meta.packSubtitle,
+      initialQuestions,
+      localAttempts.length,
+      uniqueTeachers,
+      false
+    );
   });
-
-  const [allQuestions, setAllQuestions] = useState<Question[]>([]);
   const [teacher, setTeacher] = useState<TeacherIdentity>(() => loadSavedTeacher());
   const [formError, setFormError] = useState('');
 
@@ -71,22 +96,72 @@ export default function App() {
   }, []);
 
   const fetchSummaryAndQuestions = useCallback(async () => {
+    let loadedFromServer = false;
     try {
       const [sRes, qRes] = await Promise.all([
         fetch('/api/public/summary'),
         fetch('/api/questions'),
       ]);
-      if (sRes.ok) {
-        const sData = (await sRes.json()) as PublicSummary;
+      if (isJsonResponse(sRes) && isJsonResponse(qRes)) {
+        const [sData, qData] = await Promise.all([
+          sRes.json() as Promise<PublicSummary>,
+          qRes.json() as Promise<{ questions?: Question[] }>,
+        ]);
+        const serverQuestions = qData.questions || [];
         setSummary(sData);
-      }
-      if (qRes.ok) {
-        const qData = (await qRes.json()) as { questions: Question[] };
-        setAllQuestions(qData.questions || []);
+        setAllQuestions(serverQuestions);
+        saveLocalPackMeta(sData.packTitle, sData.packSubtitle);
+        if (serverQuestions.length > 0) {
+          saveLocalQuestions(serverQuestions);
+        }
+        loadedFromServer = true;
       }
     } catch {
-      // network error handled gracefully
+      // Static hosting (e.g. Vercel) has no Express /api server — fall back below
     }
+
+    if (loadedFromServer) return;
+
+    const meta = loadLocalPackMeta();
+    let effectiveTitle = meta.packTitle;
+    let effectiveSubtitle = meta.packSubtitle;
+    let effectiveQuestions = loadLocalQuestions();
+
+    try {
+      const [fsSettings, fsQuestions] = await Promise.all([
+        fetchPublicSettingsFromFirestore().catch(() => null),
+        fetchActiveQuestionsFromFirestore().catch(() => []),
+      ]);
+      if (fsSettings) {
+        effectiveTitle = fsSettings.packTitle || effectiveTitle;
+        effectiveSubtitle = fsSettings.packSubtitle || effectiveSubtitle;
+        saveLocalPackMeta(effectiveTitle, effectiveSubtitle);
+      }
+      if (fsQuestions.length > 0) {
+        effectiveQuestions = fsQuestions;
+        saveLocalQuestions(fsQuestions);
+      }
+    } catch {
+      // Keep local / built-in default questions
+    }
+
+    const activePool = effectiveQuestions.filter((q) => !q.disabled);
+    const localAttempts = loadLocalAttempts();
+    const uniqueTeachers = new Set(
+      localAttempts.map((a) => `${a.fullName.trim().toLowerCase()}|${a.school.trim().toLowerCase()}`)
+    ).size;
+
+    setAllQuestions(activePool);
+    setSummary(
+      buildSummaryFromState(
+        effectiveTitle,
+        effectiveSubtitle,
+        effectiveQuestions,
+        localAttempts.length,
+        uniqueTeachers,
+        false
+      )
+    );
   }, []);
 
   useEffect(() => {
@@ -160,11 +235,28 @@ export default function App() {
   const handleStartTest = async (config: TestConfig) => {
     setLoadingQuestions(true);
     try {
-      const resp = await fetch(
-        `/api/questions?category=${encodeURIComponent(config.category || 'all')}`
-      );
-      const data = (await resp.json()) as { questions?: Question[] };
-      const pool = data.questions && data.questions.length > 0 ? data.questions : allQuestions;
+      const category = config.category || 'all';
+      let pool: Question[] = [];
+
+      try {
+        const resp = await fetch(`/api/questions?category=${encodeURIComponent(category)}`);
+        if (isJsonResponse(resp)) {
+          const data = (await resp.json()) as { questions?: Question[] };
+          if (data.questions && data.questions.length > 0) {
+            pool = data.questions;
+          }
+        }
+      } catch {
+        // Static hosting fallback below
+      }
+
+      if (pool.length === 0) {
+        pool =
+          category === 'all'
+            ? allQuestions
+            : allQuestions.filter((q) => (q.category || 'Umumiy informatika') === category);
+      }
+
       const currentProgress = loadTeacherProgress(teacher);
       const seenSet = new Set(currentProgress.seenIds);
       const mistakeSet = new Set(currentProgress.mistakeIds);
@@ -220,17 +312,51 @@ export default function App() {
         })),
       };
 
-      const resp = await fetch('/api/results', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      });
-      const attempt = (await resp.json()) as AttemptRecord & { error?: string };
-      if (!resp.ok || !attempt.id) {
-        setFormError(attempt.error || 'Natijani saqlab bo‘lmadi.');
+      let attempt: AttemptRecord | null = null;
+      let serverError: string | null = null;
+
+      try {
+        const resp = await fetch('/api/results', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        const ct = resp.headers.get('content-type') || '';
+        if (ct.includes('application/json')) {
+          const body = (await resp.json()) as AttemptRecord & { error?: string };
+          if (resp.ok && body.id) {
+            attempt = body;
+          } else {
+            serverError = body.error || 'Natijani saqlab bo‘lmadi.';
+          }
+        }
+      } catch {
+        // Static hosting fallback below
+      }
+
+      if (serverError) {
+        setFormError(serverError);
         setView('landing');
         return;
       }
+
+      if (!attempt) {
+        attempt = gradeAttemptLocally({
+          fullName: teacher.fullName,
+          school: teacher.school,
+          packTitle: summary.packTitle,
+          mode: activeConfig.mode,
+          order: activeConfig.order,
+          category: activeConfig.category,
+          durationSeconds,
+          timeLimitMinutes: activeConfig.durationMinutes,
+          sessionQuestions,
+          answersMap,
+        });
+      }
+
+      // Always keep a compact local copy for static/offline resilience
+      saveLocalAttempt(attempt);
 
       // Persist Smart-Navbat seen IDs & Xatolarim mistake IDs locally per teacher
       const answeredIds = sessionQuestions.map((q) => q.id);
@@ -241,7 +367,7 @@ export default function App() {
 
       if (firebaseUser && firebaseUser.emailVerified) {
         syncAttemptToFirestore(attempt).catch(() => {
-          // Attempt is already persisted on Express server and sent to Telegram
+          // Attempt is already saved locally (and on Express server when available)
         });
       }
 
@@ -249,7 +375,7 @@ export default function App() {
       setView('result');
       fetchSummaryAndQuestions();
     } catch {
-      setFormError("Natijani serverga yuborishda aloqa uzildi.");
+      setFormError("Natijani saqlashda xatolik yuz berdi.");
       setView('landing');
     } finally {
       setSubmittingResult(false);

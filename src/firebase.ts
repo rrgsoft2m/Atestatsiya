@@ -8,7 +8,9 @@ import {
 } from 'firebase/auth';
 import {
   collection,
+  deleteDoc,
   doc,
+  getDoc,
   getDocFromServer,
   getDocs,
   getFirestore,
@@ -107,9 +109,32 @@ export async function signOutFirebase(): Promise<void> {
 }
 
 function sanitizeDocId(raw: string): string {
-  return raw
-    .replace(/[^a-zA-Z0-9_-]/g, '_')
-    .slice(0, 120) || `id_${Date.now()}`;
+  return (
+    raw
+      .replace(/[^a-zA-Z0-9_-]/g, '_')
+      .slice(0, 120) || `id_${Date.now()}`
+  );
+}
+
+export async function fetchPublicSettingsFromFirestore(): Promise<{
+  packTitle: string;
+  packSubtitle: string;
+  totalQuestions: number;
+  activeQuestions: number;
+} | null> {
+  try {
+    const snap = await getDoc(doc(db, 'settings', 'public'));
+    if (!snap.exists()) return null;
+    const data = snap.data();
+    return {
+      packTitle: typeof data.packTitle === 'string' && data.packTitle ? data.packTitle : 'Attestatsiya 2026 Bahorgi',
+      packSubtitle: typeof data.packSubtitle === 'string' ? data.packSubtitle : '',
+      totalQuestions: typeof data.totalQuestions === 'number' ? data.totalQuestions : 0,
+      activeQuestions: typeof data.activeQuestions === 'number' ? data.activeQuestions : 0,
+    };
+  } catch {
+    return null;
+  }
 }
 
 export async function syncAttemptToFirestore(attempt: AttemptRecord): Promise<boolean> {
@@ -166,6 +191,47 @@ export async function syncSettingsToFirestore(
     return true;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function upsertQuestionInFirestore(q: Question): Promise<boolean> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) return false;
+
+  const docId = sanitizeDocId(`q_${String(q.id)}`);
+  const path = `questions/${docId}`;
+  const opts = q.options.slice(0, 6).map((o) => ({
+    text: String(o.text || '').slice(0, 600),
+    is_correct: Boolean(o.is_correct),
+  }));
+  if (opts.length < 2) return false;
+
+  try {
+    await setDoc(doc(db, 'questions', docId), {
+      question: q.question.slice(0, 2000),
+      options: opts,
+      category: (q.category || 'Umumiy informatika').slice(0, 80),
+      grade: (q.grade || '').slice(0, 40),
+      hasImageRef: Boolean(q.hasImageRef),
+      disabled: Boolean(q.disabled),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return true;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteQuestionFromFirestore(id: string | number): Promise<void> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) return;
+
+  const docId = sanitizeDocId(`q_${String(id)}`);
+  try {
+    await deleteDoc(doc(db, 'questions', docId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `questions/${docId}`);
   }
 }
 
@@ -233,17 +299,77 @@ export async function fetchActiveQuestionsFromFirestore(): Promise<Question[]> {
   }
 }
 
-export async function fetchCloudAttemptsCount(): Promise<number> {
+export async function fetchAllQuestionsFromFirestore(): Promise<Question[]> {
   const user = auth.currentUser;
-  if (!user || !user.emailVerified) return 0;
+  if (!user || !user.emailVerified) return [];
+  try {
+    const snap = await getDocs(query(collection(db, 'questions'), limit(1000)));
+    return snap.docs.map((d) => {
+      const data = d.data();
+      return {
+        id: d.id.replace(/^q_/, ''),
+        question: String(data.question || ''),
+        options: Array.isArray(data.options) ? data.options : [],
+        category: typeof data.category === 'string' ? data.category : undefined,
+        grade: typeof data.grade === 'string' && data.grade ? data.grade : undefined,
+        hasImageRef: Boolean(data.hasImageRef),
+        disabled: Boolean(data.disabled),
+      };
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'questions');
+  }
+}
+
+export async function fetchCloudAttempts(): Promise<AttemptRecord[]> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) return [];
   try {
     const isBootstrappedAdmin = user.email === BOOTSTRAPPED_ADMIN_EMAIL;
     const q = isBootstrappedAdmin
       ? query(collection(db, 'attempts'), limit(500))
       : query(collection(db, 'attempts'), where('ownerUid', '==', user.uid), limit(200));
     const snap = await getDocs(q);
-    return snap.size;
+    return snap.docs.map((d) => {
+      const data = d.data();
+      return {
+        id: d.id,
+        fullName: String(data.fullName || ''),
+        school: String(data.school || ''),
+        packTitle: String(data.packTitle || 'Attestatsiya 2026 Bahorgi'),
+        mode: (data.mode as AttemptRecord['mode']) || 'exam',
+        order: (data.order as AttemptRecord['order']) || 'smart',
+        category: String(data.category || 'all'),
+        totalQuestions: Number(data.totalQuestions || 0),
+        correctCount: Number(data.correctCount || 0),
+        wrongCount: Number(data.wrongCount || 0),
+        unansweredCount: Number(data.unansweredCount || 0),
+        percentage: Number(data.percentage || 0),
+        durationSeconds: Number(data.durationSeconds || 0),
+        timeLimitMinutes: Number(data.timeLimitMinutes || 0),
+        gradeLabel: String(data.gradeLabel || ''),
+        telegramStatus: (data.telegramStatus as AttemptRecord['telegramStatus']) || 'skipped',
+        completedAt: String(data.completedAt || new Date().toISOString()),
+        mistakeQuestionIds: [],
+      };
+    });
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, 'attempts');
   }
+}
+
+export async function deleteAttemptFromFirestore(id: string): Promise<void> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) return;
+  const docId = sanitizeDocId(id);
+  try {
+    await deleteDoc(doc(db, 'attempts', docId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `attempts/${docId}`);
+  }
+}
+
+export async function fetchCloudAttemptsCount(): Promise<number> {
+  const attempts = await fetchCloudAttempts();
+  return attempts.length;
 }

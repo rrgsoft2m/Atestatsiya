@@ -34,17 +34,43 @@ import {
 import {
   auth,
   BOOTSTRAPPED_ADMIN_EMAIL,
+  deleteAttemptFromFirestore,
+  deleteQuestionFromFirestore,
+  fetchAllQuestionsFromFirestore,
+  fetchCloudAttempts,
+  fetchPublicSettingsFromFirestore,
   signInWithGoogle,
   signOutFirebase,
   syncQuestionsToFirestore,
   syncSettingsToFirestore,
+  upsertQuestionInFirestore,
 } from '../firebase';
 import type {
   AdminAnalytics,
   Question,
   TelegramSettingsPublic,
 } from '../types';
+import {
+  buildAnalyticsFromAttempts,
+  deleteLocalAttempt,
+  extractDocxTextInBrowser,
+  loadLocalAttempts,
+  loadLocalPackMeta,
+  loadLocalQuestions,
+  saveLocalPackMeta,
+  saveLocalQuestions,
+} from '../utils/clientData';
+import {
+  normalizeQuestion,
+  parseQuestionsFromJson,
+  parseQuestionsFromText,
+} from '../utils/parser';
 import { formatDurationUz } from '../utils/storage';
+
+function isJsonResponse(res: Response): boolean {
+  const ct = res.headers.get('content-type') || '';
+  return res.ok && ct.includes('application/json');
+}
 
 interface AdminDashboardProps {
   onClose: () => void;
@@ -56,6 +82,7 @@ type AdminTab = 'analytics' | 'attempts' | 'questions' | 'telegram';
 export function AdminDashboard({ onClose, onDataChanged }: AdminDashboardProps) {
   // Keep admin token purely in React state (never localStorage/sessionStorage)
   const [token, setToken] = useState<string | null>(null);
+  const [backendAvailable, setBackendAvailable] = useState<boolean | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
   const [needsSetup, setNeedsSetup] = useState(false);
   const [passwordInput, setPasswordInput] = useState('');
@@ -111,6 +138,14 @@ export function AdminDashboard({ onClose, onDataChanged }: AdminDashboardProps) 
     return onAuthStateChanged(auth, (u) => setFbUser(u));
   }, []);
 
+  const isCloudAdmin = Boolean(
+    backendAvailable === false &&
+      fbUser &&
+      fbUser.emailVerified &&
+      fbUser.email === BOOTSTRAPPED_ADMIN_EMAIL
+  );
+  const isAuthenticated = Boolean(token) || isCloudAdmin;
+
   const showToast = useCallback((type: 'ok' | 'err', text: string) => {
     setToast({ type, text });
     window.setTimeout(() => {
@@ -130,16 +165,24 @@ export function AdminDashboard({ onClose, onDataChanged }: AdminDashboardProps) 
     [token]
   );
 
-  // Check auth status
+  // Check whether Express backend API is available
   useEffect(() => {
     let active = true;
     fetch('/api/admin/auth-status')
-      .then((r) => r.json())
-      .then((data: { needsSetup?: boolean }) => {
+      .then(async (r) => {
         if (!active) return;
+        if (!isJsonResponse(r)) {
+          setBackendAvailable(false);
+          return;
+        }
+        const data = (await r.json()) as { needsSetup?: boolean };
+        setBackendAvailable(true);
         setNeedsSetup(Boolean(data.needsSetup));
       })
-      .catch(() => {})
+      .catch(() => {
+        if (!active) return;
+        setBackendAvailable(false);
+      })
       .finally(() => {
         if (active) setAuthLoading(false);
       });
@@ -149,45 +192,80 @@ export function AdminDashboard({ onClose, onDataChanged }: AdminDashboardProps) 
   }, []);
 
   const loadAllAdminData = useCallback(async () => {
-    if (!token) return;
-    try {
-      const [anRes, qRes, tgRes] = await Promise.all([
-        authFetch('/api/admin/analytics'),
-        authFetch('/api/admin/questions'),
-        authFetch('/api/admin/telegram'),
-      ]);
-      if (anRes.status === 401) {
-        setToken(null);
-        return;
+    if (token) {
+      try {
+        const [anRes, qRes, tgRes] = await Promise.all([
+          authFetch('/api/admin/analytics'),
+          authFetch('/api/admin/questions'),
+          authFetch('/api/admin/telegram'),
+        ]);
+        if (anRes.status === 401) {
+          setToken(null);
+          return;
+        }
+        if (anRes.ok) setAnalytics((await anRes.json()) as AdminAnalytics);
+        if (qRes.ok) {
+          const qData = (await qRes.json()) as {
+            packTitle: string;
+            packSubtitle: string;
+            questions: Question[];
+          };
+          setPackTitle(qData.packTitle);
+          setPackSubtitle(qData.packSubtitle);
+          setQuestions(qData.questions);
+        }
+        if (tgRes.ok) {
+          const tgData = (await tgRes.json()) as TelegramSettingsPublic;
+          setTelegramCfg(tgData);
+          setTgChatIdInput(tgData.chatId || '');
+          setTgGroupLabel(tgData.groupLabel || '');
+          setTgAutoSend(tgData.autoSend);
+        }
+      } catch {
+        showToast('err', "Ma'lumotlarni yuklashda xato yuz berdi.");
       }
-      if (anRes.ok) setAnalytics((await anRes.json()) as AdminAnalytics);
-      if (qRes.ok) {
-        const qData = (await qRes.json()) as {
-          packTitle: string;
-          packSubtitle: string;
-          questions: Question[];
-        };
-        setPackTitle(qData.packTitle);
-        setPackSubtitle(qData.packSubtitle);
-        setQuestions(qData.questions);
-      }
-      if (tgRes.ok) {
-        const tgData = (await tgRes.json()) as TelegramSettingsPublic;
-        setTelegramCfg(tgData);
-        setTgChatIdInput(tgData.chatId || '');
-        setTgGroupLabel(tgData.groupLabel || '');
-        setTgAutoSend(tgData.autoSend);
-      }
-    } catch {
-      showToast('err', "Ma'lumotlarni yuklashda xato yuz berdi.");
+      return;
     }
-  }, [authFetch, showToast, token]);
+
+    if (!isCloudAdmin) return;
+
+    try {
+      const localMeta = loadLocalPackMeta();
+      const [fsSettings, fsQuestions, fsAttempts] = await Promise.all([
+        fetchPublicSettingsFromFirestore().catch(() => null),
+        fetchAllQuestionsFromFirestore().catch(() => []),
+        fetchCloudAttempts().catch(() => []),
+      ]);
+
+      const resolvedTitle = fsSettings?.packTitle || localMeta.packTitle;
+      const resolvedSubtitle = fsSettings?.packSubtitle || localMeta.packSubtitle;
+      setPackTitle(resolvedTitle);
+      setPackSubtitle(resolvedSubtitle);
+      saveLocalPackMeta(resolvedTitle, resolvedSubtitle);
+
+      const resolvedQuestions = fsQuestions.length > 0 ? fsQuestions : loadLocalQuestions();
+      setQuestions(resolvedQuestions);
+      if (fsQuestions.length > 0) {
+        saveLocalQuestions(fsQuestions);
+      }
+
+      const localAttempts = loadLocalAttempts();
+      const mergedMap = new Map<string, (typeof localAttempts)[number]>();
+      for (const a of localAttempts) mergedMap.set(a.id, a);
+      for (const a of fsAttempts) mergedMap.set(a.id, a);
+      const mergedAttempts = Array.from(mergedMap.values());
+
+      setAnalytics(buildAnalyticsFromAttempts(mergedAttempts));
+    } catch {
+      showToast('err', "Firestore ma'lumotlarini yuklashda xato yuz berdi.");
+    }
+  }, [authFetch, isCloudAdmin, showToast, token]);
 
   useEffect(() => {
-    if (token) {
+    if (isAuthenticated) {
       loadAllAdminData();
     }
-  }, [token, loadAllAdminData]);
+  }, [isAuthenticated, loadAllAdminData]);
 
   const handleAuthSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -227,8 +305,11 @@ export function AdminDashboard({ onClose, onDataChanged }: AdminDashboardProps) 
   const handleLogout = async () => {
     if (token) {
       await authFetch('/api/admin/logout', { method: 'POST' }).catch(() => {});
+      setToken(null);
     }
-    setToken(null);
+    if (backendAvailable === false) {
+      await signOutFirebase().catch(() => {});
+    }
   };
 
   // File upload handler (JSON or Word .docx)
@@ -238,6 +319,21 @@ export function AdminDashboard({ onClose, onDataChanged }: AdminDashboardProps) 
       const lower = file.name.toLowerCase();
       if (lower.endsWith('.json')) {
         const text = await file.text();
+        if (backendAvailable === false) {
+          const parsed = parseQuestionsFromJson(text);
+          if (parsed.error) {
+            showToast('err', parsed.error);
+            return;
+          }
+          setImportPreview({
+            filename: file.name,
+            questions: parsed.questions,
+            skipped: parsed.skipped,
+            imageRefCount: parsed.questions.filter((q) => q.hasImageRef).length,
+          });
+          return;
+        }
+
         const resp = await authFetch('/api/admin/questions/parse-json', {
           method: 'POST',
           body: JSON.stringify({ text }),
@@ -259,6 +355,18 @@ export function AdminDashboard({ onClose, onDataChanged }: AdminDashboardProps) 
           imageRefCount: data.imageRefCount || 0,
         });
       } else if (lower.endsWith('.docx')) {
+        if (backendAvailable === false) {
+          const rawText = await extractDocxTextInBrowser(file);
+          const parsed = parseQuestionsFromText(rawText);
+          setImportPreview({
+            filename: file.name,
+            questions: parsed.questions,
+            skipped: parsed.skipped,
+            imageRefCount: parsed.questions.filter((q) => q.hasImageRef).length,
+          });
+          return;
+        }
+
         const base64 = await new Promise<string>((resolve, reject) => {
           const reader = new FileReader();
           reader.onload = () => resolve(String(reader.result || ''));
@@ -299,6 +407,39 @@ export function AdminDashboard({ onClose, onDataChanged }: AdminDashboardProps) 
     if (!importPreview) return;
     setUploading(true);
     try {
+      if (backendAvailable === false) {
+        const prepared = importPreview.questions.map((q) => ({
+          ...q,
+          disabled: skipImageRefs && q.hasImageRef ? true : Boolean(q.disabled),
+        }));
+
+        let nextQuestions: Question[];
+        if (importMode === 'replace') {
+          nextQuestions = prepared;
+        } else {
+          const existingKeys = new Set(questions.map((q) => q.question.trim().toLowerCase()));
+          const additions = prepared.filter(
+            (q) => !existingKeys.has(q.question.trim().toLowerCase())
+          );
+          nextQuestions = [...questions, ...additions];
+        }
+
+        setQuestions(nextQuestions);
+        saveLocalQuestions(nextQuestions);
+
+        const activeCount = nextQuestions.filter((q) => !q.disabled).length;
+        await syncSettingsToFirestore(packTitle, packSubtitle, nextQuestions.length, activeCount);
+        await syncQuestionsToFirestore(nextQuestions);
+
+        showToast(
+          'ok',
+          `Firestore bazasi yangilandi! Jami: ${nextQuestions.length} ta (faol: ${activeCount} ta).`
+        );
+        setImportPreview(null);
+        onDataChanged();
+        return;
+      }
+
       const resp = await authFetch('/api/admin/questions/import', {
         method: 'POST',
         body: JSON.stringify({
@@ -324,13 +465,41 @@ export function AdminDashboard({ onClose, onDataChanged }: AdminDashboardProps) 
       await loadAllAdminData();
       onDataChanged();
     } catch {
-      showToast('err', "Server bilan aloqa uzildi.");
+      showToast('err', "Saqlashda xatolik yuz berdi.");
     } finally {
       setUploading(false);
     }
   };
 
   const handleToggleImageRefs = async (disable: boolean) => {
+    if (backendAvailable === false) {
+      let affected = 0;
+      const next = questions.map((q) => {
+        if (q.hasImageRef) {
+          affected++;
+          return { ...q, disabled: disable };
+        }
+        return q;
+      });
+      setQuestions(next);
+      saveLocalQuestions(next);
+      const activeCount = next.filter((q) => !q.disabled).length;
+      try {
+        await syncQuestionsToFirestore(next.filter((q) => q.hasImageRef));
+        await syncSettingsToFirestore(packTitle, packSubtitle, next.length, activeCount);
+      } catch {
+        // local state already updated
+      }
+      showToast(
+        'ok',
+        disable
+          ? `${affected} ta rasmga bog'liq savol yashirildi (faol: ${activeCount}).`
+          : `${affected} ta rasmga bog'liq savol faollashtirildi.`
+      );
+      onDataChanged();
+      return;
+    }
+
     const resp = await authFetch('/api/admin/questions/toggle-image-refs', {
       method: 'POST',
       body: JSON.stringify({ disable }),
@@ -349,6 +518,19 @@ export function AdminDashboard({ onClose, onDataChanged }: AdminDashboardProps) 
   };
 
   const handleSavePackMeta = async () => {
+    if (backendAvailable === false) {
+      const activeCount = questions.filter((q) => !q.disabled).length;
+      saveLocalPackMeta(packTitle, packSubtitle);
+      try {
+        await syncSettingsToFirestore(packTitle, packSubtitle, questions.length, activeCount);
+        showToast('ok', "To'plam nomi Firestore va brauzerda saqlandi.");
+        onDataChanged();
+      } catch {
+        showToast('err', "Firestorega saqlashda xatolik yuz berdi.");
+      }
+      return;
+    }
+
     const resp = await authFetch('/api/admin/pack', {
       method: 'PATCH',
       body: JSON.stringify({ packTitle, packSubtitle }),
@@ -421,6 +603,40 @@ export function AdminDashboard({ onClose, onDataChanged }: AdminDashboardProps) 
       showToast('err', "Savol matni va kamida 2 ta variant (1 tasi to'g'ri) kiriting.");
       return;
     }
+
+    if (backendAvailable === false) {
+      const normalized = normalizeQuestion(
+        {
+          id: editingQ?.id ?? `q_${Date.now()}`,
+          question: formQuestion.trim(),
+          category: formCategory.trim() || undefined,
+          options: opts,
+          disabled: editingQ?.disabled,
+        },
+        `q_${Date.now()}`
+      );
+      if (!normalized) {
+        showToast('err', "Savol ma'lumotlari noto'g'ri.");
+        return;
+      }
+      const next = editingQ
+        ? questions.map((q) => (String(q.id) === String(editingQ.id) ? normalized : q))
+        : [normalized, ...questions];
+      setQuestions(next);
+      saveLocalQuestions(next);
+      try {
+        await upsertQuestionInFirestore(normalized);
+        const activeCount = next.filter((q) => !q.disabled).length;
+        await syncSettingsToFirestore(packTitle, packSubtitle, next.length, activeCount);
+        showToast('ok', editingQ ? 'Savol tahrirlandi.' : "Yangi savol qo'shildi.");
+      } catch {
+        showToast('err', "Firestorega saqlashda xatolik yuz berdi.");
+      }
+      setQModalOpen(false);
+      onDataChanged();
+      return;
+    }
+
     const resp = await authFetch('/api/admin/questions/save', {
       method: 'POST',
       body: JSON.stringify({
@@ -442,6 +658,22 @@ export function AdminDashboard({ onClose, onDataChanged }: AdminDashboardProps) 
   };
 
   const handleDeleteQuestion = async (id: string | number) => {
+    if (backendAvailable === false) {
+      const next = questions.filter((q) => String(q.id) !== String(id));
+      setQuestions(next);
+      saveLocalQuestions(next);
+      try {
+        await deleteQuestionFromFirestore(id);
+        const activeCount = next.filter((q) => !q.disabled).length;
+        await syncSettingsToFirestore(packTitle, packSubtitle, next.length, activeCount);
+      } catch {
+        showToast('err', "Firestore dan o'chirishda xatolik yuz berdi.");
+      }
+      showToast('ok', "Savol o'chirildi.");
+      onDataChanged();
+      return;
+    }
+
     const resp = await authFetch(`/api/admin/questions/${encodeURIComponent(String(id))}`, {
       method: 'DELETE',
     });
@@ -522,6 +754,13 @@ export function AdminDashboard({ onClose, onDataChanged }: AdminDashboardProps) 
   };
 
   const handleResendAttempt = async (id: string) => {
+    if (backendAvailable === false) {
+      showToast(
+        'err',
+        "Telegram bot tokenini himoyalash uchun backend server kerak (Vercel static rejimida ishlamaydi)."
+      );
+      return;
+    }
     const resp = await authFetch(`/api/admin/attempts/${id}/resend-telegram`, { method: 'POST' });
     const data = (await resp.json()) as { ok?: boolean; telegramError?: string };
     if (data.ok) showToast('ok', 'Natija Telegram guruhga yuborildi.');
@@ -530,6 +769,18 @@ export function AdminDashboard({ onClose, onDataChanged }: AdminDashboardProps) 
   };
 
   const handleDeleteAttempt = async (id: string) => {
+    if (backendAvailable === false) {
+      deleteLocalAttempt(id);
+      try {
+        await deleteAttemptFromFirestore(id);
+      } catch {
+        // ignore if local-only attempt
+      }
+      showToast('ok', "Natija o'chirildi.");
+      loadAllAdminData();
+      onDataChanged();
+      return;
+    }
     const resp = await authFetch(`/api/admin/attempts/${id}`, { method: 'DELETE' });
     if (resp.ok) {
       showToast('ok', "Natija o'chirildi.");
@@ -572,7 +823,12 @@ export function AdminDashboard({ onClose, onDataChanged }: AdminDashboardProps) 
   );
 
   // ---------- Login / First-Run Setup Gate ----------
-  if (!token) {
+  if (!isAuthenticated) {
+    const isWrongGoogleEmail =
+      backendAvailable === false &&
+      Boolean(fbUser) &&
+      fbUser?.email !== BOOTSTRAPPED_ADMIN_EMAIL;
+
     return (
       <div className="relative z-10 min-h-screen flex items-center justify-center p-4">
         <div className="w-full max-w-md rounded-[28px] paper-surface border border-[#d5c1a4] shadow-2xl p-7 text-[#2c1d14] animate-rise-in">
@@ -590,17 +846,53 @@ export function AdminDashboard({ onClose, onDataChanged }: AdminDashboardProps) 
           </div>
 
           <h1 className="font-display text-3xl font-black text-[#2c1d14]">
-            {needsSetup ? "Admin parolini o'rnatish" : 'Admin panel'}
+            {backendAvailable === false
+              ? 'Admin panel (Bulut)'
+              : needsSetup
+              ? "Admin parolini o'rnatish"
+              : 'Admin panel'}
           </h1>
           <p className="text-sm text-[#6e523d] mt-1.5">
             {authLoading
               ? 'Tekshirilmoqda...'
+              : backendAvailable === false
+              ? "Ushbu joylashtirishda baza Firebase Firestore orqali boshqariladi. Admin Google hisobi bilan kiring."
               : needsSetup
               ? "Birinchi marta kirish: test bazasi va Telegram sozlamalarini himoyalash uchun parol o'rnating."
               : "Statistika, test yuklash va Telegram bot sozlamalariga kirish uchun parolni kiriting."}
           </p>
 
-          {!authLoading && (
+          {!authLoading && backendAvailable === false && (
+            <div className="mt-6 space-y-4">
+              {isWrongGoogleEmail && (
+                <div className="rounded-xl bg-[#fdeceb] border border-[#e8b9b5] px-3.5 py-2.5 text-sm font-semibold text-[#8b211a]">
+                  Ushbu hisob ({fbUser?.email}) admin emas. Iltimos, {BOOTSTRAPPED_ADMIN_EMAIL}{' '}
+                  hisobi bilan kiring.
+                </div>
+              )}
+
+              <button
+                type="button"
+                onClick={handleGoogleAdminSignIn}
+                className="w-full py-3.5 rounded-xl bg-[#4f46b5] hover:bg-[#433aa3] text-white font-extrabold text-sm cursor-pointer transition-colors shadow-sm flex items-center justify-center gap-2"
+              >
+                <Cloud className="w-4 h-4" />
+                Google bilan kirish (Admin)
+              </button>
+
+              {isWrongGoogleEmail && (
+                <button
+                  type="button"
+                  onClick={() => signOutFirebase().catch(() => {})}
+                  className="w-full py-2.5 rounded-xl bg-[#e9dcc7] hover:bg-[#decbb0] text-[#3a2618] font-bold text-sm cursor-pointer"
+                >
+                  Boshqa hisob tanlash
+                </button>
+              )}
+            </div>
+          )}
+
+          {!authLoading && backendAvailable !== false && (
             <form onSubmit={handleAuthSubmit} className="mt-6 space-y-4">
               <div>
                 <label className="block text-xs font-bold uppercase tracking-wider text-[#6e523d] mb-1.5">
@@ -1292,6 +1584,14 @@ export function AdminDashboard({ onClose, onDataChanged }: AdminDashboardProps) 
               </p>
             </div>
 
+            {backendAvailable === false && (
+              <div className="rounded-xl bg-[#fbf1df] border border-[#dfc59c] px-4 py-3 text-xs sm:text-sm font-semibold text-[#5a3b20]">
+                Vercel static hostingda backend server ishlamagani uchun Telegram Bot Token bu
+                yerda saqlanmaydi. Bot orqali avtomatik yuborish uchun ilovani serverli muhitda
+                (masalan, AI Studio serveri yoki alohida serverless API route) ishlating.
+              </div>
+            )}
+
             <div>
               <label className="block text-xs font-bold uppercase tracking-wider text-[#6e523d] mb-1">
                 Bot Token (@BotFather)
@@ -1305,7 +1605,7 @@ export function AdminDashboard({ onClose, onDataChanged }: AdminDashboardProps) 
                     ? `Saqlangan: ${telegramCfg.maskedToken} (o'zgartirish uchun yangisini kiriting)`
                     : '123456789:AAH...'
                 }
-                disabled={telegramCfg?.envControlled}
+                disabled={backendAvailable === false || telegramCfg?.envControlled}
                 className="w-full rounded-xl bg-white border border-[#d5c1a4] px-3.5 py-2.5 text-sm font-mono disabled:opacity-60"
               />
             </div>
@@ -1318,7 +1618,7 @@ export function AdminDashboard({ onClose, onDataChanged }: AdminDashboardProps) 
                 value={tgChatIdInput}
                 onChange={(e) => setTgChatIdInput(e.target.value)}
                 placeholder="-1001234567890 yoki @guruh_nomi"
-                disabled={telegramCfg?.envControlled}
+                disabled={backendAvailable === false || telegramCfg?.envControlled}
                 className="w-full rounded-xl bg-white border border-[#d5c1a4] px-3.5 py-2.5 text-sm font-mono disabled:opacity-60"
               />
             </div>
@@ -1331,7 +1631,8 @@ export function AdminDashboard({ onClose, onDataChanged }: AdminDashboardProps) 
                 value={tgGroupLabel}
                 onChange={(e) => setTgGroupLabel(e.target.value)}
                 placeholder="Attestatsiya natijalari guruhi"
-                className="w-full rounded-xl bg-white border border-[#d5c1a4] px-3.5 py-2.5 text-sm"
+                disabled={backendAvailable === false}
+                className="w-full rounded-xl bg-white border border-[#d5c1a4] px-3.5 py-2.5 text-sm disabled:opacity-60"
               />
             </div>
 
@@ -1340,6 +1641,7 @@ export function AdminDashboard({ onClose, onDataChanged }: AdminDashboardProps) 
                 type="checkbox"
                 checked={tgAutoSend}
                 onChange={(e) => setTgAutoSend(e.target.checked)}
+                disabled={backendAvailable === false}
               />
               Test yakunlanishi bilan natijani guruhga avtomatik yuborish
             </label>
@@ -1347,15 +1649,16 @@ export function AdminDashboard({ onClose, onDataChanged }: AdminDashboardProps) 
             <div className="flex items-center gap-2.5 pt-2 flex-wrap">
               <button
                 type="submit"
-                className="px-5 py-2.5 rounded-xl bg-[#4f46b5] hover:bg-[#433aa3] text-white font-bold text-sm cursor-pointer"
+                disabled={backendAvailable === false}
+                className="px-5 py-2.5 rounded-xl bg-[#4f46b5] hover:bg-[#433aa3] text-white font-bold text-sm cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 Sozlamalarni saqlash
               </button>
               <button
                 type="button"
                 onClick={handleTestTelegram}
-                disabled={tgTesting}
-                className="px-5 py-2.5 rounded-xl bg-[#2e6b4e] hover:bg-[#24573e] text-white font-bold text-sm flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                disabled={backendAvailable === false || tgTesting}
+                className="px-5 py-2.5 rounded-xl bg-[#2e6b4e] hover:bg-[#24573e] text-white font-bold text-sm flex items-center gap-1.5 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 <Send className="w-4 h-4" />
                 {tgTesting ? 'Yuborilmoqda...' : 'Sinov xabari yuborish'}
