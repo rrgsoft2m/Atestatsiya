@@ -63,16 +63,12 @@ export default function App() {
   const [summary, setSummary] = useState<PublicSummary>(() => {
     const meta = loadLocalPackMeta();
     const initialQuestions = loadLocalQuestions();
-    const localAttempts = loadLocalAttempts();
-    const uniqueTeachers = new Set(
-      localAttempts.map((a) => `${a.fullName.trim().toLowerCase()}|${a.school.trim().toLowerCase()}`)
-    ).size;
     return buildSummaryFromState(
       meta.packTitle,
       meta.packSubtitle,
       initialQuestions,
-      localAttempts.length,
-      uniqueTeachers,
+      0,
+      0,
       false
     );
   });
@@ -146,10 +142,6 @@ export default function App() {
     }
 
     const activePool = effectiveQuestions.filter((q) => !q.disabled);
-    const localAttempts = loadLocalAttempts();
-    const uniqueTeachers = new Set(
-      localAttempts.map((a) => `${a.fullName.trim().toLowerCase()}|${a.school.trim().toLowerCase()}`)
-    ).size;
 
     let tgConfigured = false;
     try {
@@ -168,8 +160,8 @@ export default function App() {
         effectiveTitle,
         effectiveSubtitle,
         effectiveQuestions,
-        localAttempts.length,
-        uniqueTeachers,
+        0,
+        0,
         tgConfigured
       )
     );
@@ -406,11 +398,10 @@ export default function App() {
       updateTeacherProgress(teacher, answeredIds, correctIds, mistakeIds);
       setProgressTick((t) => t + 1);
 
-      if (firebaseUser && firebaseUser.emailVerified) {
-        syncAttemptToFirestore(attempt).catch(() => {
-          // Attempt is already saved locally (and on Express server when available)
-        });
-      }
+      // Persist every teacher's attempt into the single shared Firestore database
+      syncAttemptToFirestore(attempt).catch(() => {
+        // Non-fatal: attempt is still saved locally and sent to Telegram
+      });
 
       setLatestAttempt(attempt);
       setView('result');

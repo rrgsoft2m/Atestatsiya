@@ -139,35 +139,66 @@ export async function fetchPublicSettingsFromFirestore(): Promise<{
 
 export async function syncAttemptToFirestore(attempt: AttemptRecord): Promise<boolean> {
   const user = auth.currentUser;
-  if (!user || !user.emailVerified) return false;
+  const ownerUid = user ? user.uid : 'public';
 
   const docId = sanitizeDocId(attempt.id);
   const path = `attempts/${docId}`;
+  const correctCount = Math.max(0, Math.round(Number(attempt.correctCount) || 0));
+  const wrongCount = Math.max(0, Math.round(Number(attempt.wrongCount) || 0));
+  const unansweredCount = Math.max(0, Math.round(Number(attempt.unansweredCount) || 0));
+  const totalQuestions = Math.max(1, Math.min(2000, correctCount + wrongCount + unansweredCount));
+  const fullName = (attempt.fullName || 'Noma\'lum').trim().slice(0, 120);
+  const school = (attempt.school || 'Maktab').trim().slice(0, 140);
+  const completedAt =
+    attempt.completedAt && attempt.completedAt.length >= 10
+      ? attempt.completedAt.slice(0, 40)
+      : new Date().toISOString();
+
   try {
     await setDoc(doc(db, 'attempts', docId), {
-      ownerUid: user.uid,
-      fullName: attempt.fullName.slice(0, 120),
-      school: attempt.school.slice(0, 140),
-      packTitle: attempt.packTitle.slice(0, 100),
-      mode: attempt.mode,
-      order: attempt.order,
-      category: (attempt.category || 'all').slice(0, 80),
-      totalQuestions: attempt.totalQuestions,
-      correctCount: attempt.correctCount,
-      wrongCount: attempt.wrongCount,
-      unansweredCount: attempt.unansweredCount,
-      percentage: attempt.percentage,
-      durationSeconds: Math.min(86400, Math.max(0, Math.round(attempt.durationSeconds))),
-      timeLimitMinutes: Math.min(600, Math.max(0, Math.round(attempt.timeLimitMinutes))),
-      gradeLabel: attempt.gradeLabel.slice(0, 80),
-      telegramStatus: attempt.telegramStatus,
-      completedAt: attempt.completedAt,
+      ownerUid,
+      fullName: fullName.length >= 2 ? fullName : `${fullName} -`,
+      school: school.length >= 2 ? school : `${school} -`,
+      packTitle: (attempt.packTitle || 'Attestatsiya 2026 Bahorgi').trim().slice(0, 100),
+      mode: attempt.mode === 'practice' || attempt.mode === 'free' ? attempt.mode : 'exam',
+      order: attempt.order === 'random' || attempt.order === 'mistakes' ? attempt.order : 'smart',
+      category: (attempt.category || 'all').trim().slice(0, 80) || 'all',
+      totalQuestions,
+      correctCount,
+      wrongCount,
+      unansweredCount,
+      percentage: Math.max(0, Math.min(100, Number(attempt.percentage) || 0)),
+      durationSeconds: Math.min(86400, Math.max(0, Math.round(Number(attempt.durationSeconds) || 0))),
+      timeLimitMinutes: Math.min(600, Math.max(0, Math.round(Number(attempt.timeLimitMinutes) || 0))),
+      gradeLabel: (attempt.gradeLabel || 'Baholangan').trim().slice(0, 80),
+      telegramStatus:
+        attempt.telegramStatus === 'sent' || attempt.telegramStatus === 'failed'
+          ? attempt.telegramStatus
+          : 'skipped',
+      completedAt,
       createdAt: serverTimestamp(),
     });
     return true;
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
   }
+}
+
+export async function syncLocalAttemptsToFirestore(
+  localAttempts: AttemptRecord[],
+  existingCloudIds: Set<string>
+): Promise<number> {
+  const missing = localAttempts.filter((a) => !existingCloudIds.has(sanitizeDocId(a.id)));
+  let uploaded = 0;
+  for (const a of missing.slice(0, 200)) {
+    try {
+      const ok = await syncAttemptToFirestore(a);
+      if (ok) uploaded++;
+    } catch {
+      // skip individual failures so remaining attempts still migrate
+    }
+  }
+  return uploaded;
 }
 
 export async function syncSettingsToFirestore(

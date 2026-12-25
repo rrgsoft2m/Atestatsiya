@@ -94,7 +94,7 @@ service cloud.firestore {
         && data.mode in ['practice', 'exam', 'free']
         && data.order in ['smart', 'random', 'mistakes']
         && data.category is string && data.category.size() >= 1 && data.category.size() <= 80
-        && data.totalQuestions is number && data.totalQuestions >= 1 && data.totalQuestions <= 500
+        && data.totalQuestions is number && data.totalQuestions >= 1 && data.totalQuestions <= 2000
         && data.correctCount is number && data.correctCount >= 0 && data.correctCount <= data.totalQuestions
         && data.wrongCount is number && data.wrongCount >= 0 && data.wrongCount <= data.totalQuestions
         && data.unansweredCount is number && data.unansweredCount >= 0 && data.unansweredCount <= data.totalQuestions
@@ -106,6 +106,12 @@ service cloud.firestore {
         && data.telegramStatus in ['sent', 'failed', 'skipped']
         && data.completedAt is string && data.completedAt.size() >= 10 && data.completedAt.size() <= 40
         && data.createdAt is timestamp;
+    }
+
+    function isValidAttemptOwner(data) {
+      return (isVerified() && data.ownerUid == request.auth.uid)
+        || (request.auth == null && data.ownerUid == 'public')
+        || (isSignedIn() && !isVerified() && data.ownerUid == request.auth.uid);
     }
 
     function isValidAdminRecord(data) {
@@ -147,16 +153,15 @@ service cloud.firestore {
       allow delete: if isAdmin() && isValidId(questionId);
     }
 
-    // ---------- Test Attempts (PII Isolated) ----------
+    // ---------- Test Attempts (Shared Write-Once Inbox, Admin-Only Global Read) ----------
     match /attempts/{attemptId} {
       allow get: if isValidId(attemptId) && (
         isAdmin() || (isVerified() && existing().ownerUid == request.auth.uid)
       );
       allow list: if isAdmin() || (isVerified() && existing().ownerUid == request.auth.uid);
-      allow create: if isVerified()
-        && isValidId(attemptId)
+      allow create: if isValidId(attemptId)
         && isValidAttempt(incoming())
-        && incoming().ownerUid == request.auth.uid
+        && isValidAttemptOwner(incoming())
         && incoming().createdAt == request.time;
       allow update: if isAdmin()
         && isValidId(attemptId)

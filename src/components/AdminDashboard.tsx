@@ -41,6 +41,7 @@ import {
   fetchPublicSettingsFromFirestore,
   signInWithGoogle,
   signOutFirebase,
+  syncLocalAttemptsToFirestore,
   syncQuestionsToFirestore,
   syncSettingsToFirestore,
   upsertQuestionInFirestore,
@@ -277,6 +278,14 @@ export function AdminDashboard({ onClose, onDataChanged }: AdminDashboardProps) 
       }
 
       const localAttempts = loadLocalAttempts();
+      if (canReadCloudAdmin && localAttempts.length > 0) {
+        const cloudIds = new Set(fsAttempts.map((a) => a.id));
+        const migratedCount = await syncLocalAttemptsToFirestore(localAttempts, cloudIds);
+        if (migratedCount > 0) {
+          showToast('ok', `${migratedCount} ta mahalliy natija umumiy bulut bazaga qo'shildi!`);
+        }
+      }
+
       const mergedMap = new Map<string, (typeof localAttempts)[number]>();
       for (const a of localAttempts) mergedMap.set(a.id, a);
       for (const a of fsAttempts) mergedMap.set(a.id, a);
@@ -1049,6 +1058,66 @@ export function AdminDashboard({ onClose, onDataChanged }: AdminDashboardProps) 
           </button>
         </nav>
       </header>
+
+      {/* Shared Cloud Database Banner (Vercel / Static Mode) */}
+      {useBrowserDataStore && (
+        <div
+          className={`mt-4 rounded-2xl border px-4 py-3 flex items-center justify-between gap-3 flex-wrap text-xs sm:text-sm font-semibold ${
+            fbUser?.emailVerified && fbUser?.email === BOOTSTRAPPED_ADMIN_EMAIL
+              ? 'bg-[#e6f5ec] border-[#b4dcc5] text-[#1d5239]'
+              : 'bg-[#fbf1df] border-[#dfc59c] text-[#5a3b20]'
+          }`}
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <Cloud className="w-4 h-4 shrink-0" />
+            {fbUser?.emailVerified && fbUser?.email === BOOTSTRAPPED_ADMIN_EMAIL ? (
+              <span>
+                Umumiy bulut baza (Firestore) ulangan — barcha qurilmalar va o&apos;qituvchilar
+                natijalari bitta bazadan ko&apos;rsatilmoqda.
+              </span>
+            ) : (
+              <span>
+                {fbUser && fbUser.email !== BOOTSTRAPPED_ADMIN_EMAIL
+                  ? `Hozirgi hisob (${fbUser.email}) admin emas, shuning uchun faqat shu brauzerdagi mahalliy natijalar ko'rinmoqda. `
+                  : "Hozir faqat shu brauzerdagi mahalliy natijalar ko'rinmoqda. "}
+                Barcha qurilmalarning umumiy natijalarini ko&apos;rish uchun admin Google hisobi (
+                <b>{BOOTSTRAPPED_ADMIN_EMAIL}</b>) bilan kiring.
+              </span>
+            )}
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            {fbUser?.emailVerified && fbUser?.email === BOOTSTRAPPED_ADMIN_EMAIL ? (
+              <button
+                type="button"
+                onClick={loadAllAdminData}
+                className="px-3 py-1.5 rounded-lg bg-white border border-current font-bold text-xs cursor-pointer hover:opacity-80 flex items-center gap-1"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                Yangilash
+              </button>
+            ) : (
+              <>
+                {fbUser && (
+                  <button
+                    type="button"
+                    onClick={() => signOutFirebase().catch(() => {})}
+                    className="px-3 py-1.5 rounded-lg bg-white/80 border border-current font-bold text-xs cursor-pointer hover:opacity-80"
+                  >
+                    Chiqish
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={handleGoogleAdminSignIn}
+                  className="px-3.5 py-1.5 rounded-lg bg-[#4f46b5] text-white font-bold text-xs cursor-pointer hover:bg-[#433aa3]"
+                >
+                  Google bilan ulash
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Toast */}
       {toast && (

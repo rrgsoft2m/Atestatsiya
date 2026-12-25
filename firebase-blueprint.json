@@ -85,7 +85,7 @@
       "properties": {
         "ownerUid": {
           "type": "string",
-          "description": "Firebase Auth UID of the submitting user.",
+          "description": "Firebase Auth UID of the submitting user, or 'public' for unauthenticated teacher submissions.",
           "minLength": 1,
           "maxLength": 128,
           "pattern": "^[a-zA-Z0-9_\\-]+$"
