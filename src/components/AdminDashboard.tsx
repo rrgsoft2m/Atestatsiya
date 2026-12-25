@@ -587,8 +587,28 @@ export function AdminDashboard({ onClose, onDataChanged }: AdminDashboardProps) 
       } else {
         showToast('ok', `Google hisobi ulandi: ${user.email}`);
       }
-    } catch {
-      showToast('err', 'Google orqali kirish bekor qilindi.');
+    } catch (err) {
+      const code =
+        err && typeof err === 'object' && 'code' in err ? String((err as { code?: unknown }).code) : '';
+      if (code === 'auth/unauthorized-domain') {
+        const host = typeof window !== 'undefined' ? window.location.hostname : '';
+        showToast(
+          'err',
+          `Domen (${host}) Firebase ruxsat berilgan domenlar ro'yxatiga qo'shilmagan. Firebase Console → Authentication → Settings → Authorized domains bo'limiga qo'shing.`
+        );
+      } else if (code === 'auth/popup-blocked') {
+        showToast(
+          'err',
+          "Brauzer qalqib chiquvchi oynani (popup) blokladi. Manzil satridan popupga ruxsat bering."
+        );
+      } else if (code === 'auth/operation-not-allowed') {
+        showToast('err', "Firebase Console da Google bilan kirish (Google provider) yoqilmagan.");
+      } else if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        showToast('err', 'Google oynasi yopildi. Qayta urinib ko‘ring.');
+      } else {
+        const msg = err instanceof Error ? err.message : code || "noma'lum xato";
+        showToast('err', `Google orqali kirishda xatolik: ${code || msg}`);
+      }
     }
   };
 
