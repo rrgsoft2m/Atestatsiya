@@ -16,7 +16,6 @@ export interface ApiResponse {
 }
 
 const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
-const FALLBACK_SESSION_SECRET = crypto.randomBytes(32).toString('hex');
 
 // Salted scrypt hash generated for the requested initial admin password.
 // Always overridden when process.env.ADMIN_PASSCODE is configured.
@@ -24,7 +23,18 @@ const DEFAULT_ADMIN_SCRYPT_HASH =
   'b7214dc62b4d304c253e9aed16c7fa64:44f98c2cac27ba24853fa1264452c3ef27811876a69b23f1d52880122aa706719ca828568753ae995de5c52519927de3f8f373d71469960d44b32748073e202e';
 
 function getSigningKey(): string {
-  return (process.env.SESSION_SECRET || '').trim() || FALLBACK_SESSION_SECRET;
+  const envSecret = (process.env.SESSION_SECRET || '').trim();
+  if (envSecret) return envSecret;
+  // Derive a consistent signing key across separate Vercel serverless lambda instances
+  // using server-only environment variables and the salted admin credential hash.
+  const material = [
+    (process.env.ADMIN_PASSCODE || '').trim(),
+    (process.env.ADMIN_PASSCODE_HASH || '').trim(),
+    DEFAULT_ADMIN_SCRYPT_HASH,
+    (process.env.TELEGRAM_BOT_TOKEN || '').trim(),
+    'session-key-v1',
+  ].join('|');
+  return crypto.createHash('sha256').update(material).digest('hex');
 }
 
 function safeEqual(a: string, b: string): boolean {

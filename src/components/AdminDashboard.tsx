@@ -237,6 +237,7 @@ export function AdminDashboard({ onClose, onDataChanged }: AdminDashboardProps) 
       try {
         const tgRes = await authFetch('/api/admin/telegram');
         if (tgRes.status === 401) {
+          setAuthError('Sessiya muddati tugadi yoki kalit yangilandi. Qayta kiring.');
           setToken(null);
           return;
         }
